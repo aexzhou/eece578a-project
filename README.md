@@ -7,7 +7,7 @@ Reproduces Ainsworth & Jones (CGO 2017) on LLVM 23 and extends it with a static 
 
 | Path | Contents |
 |---|---|
-| `pass/` | Out-of-tree new-PM plugin (port of A&J's pass, then the cost model) |
+| `pass/` | `IndirectPrefetch` new-PM plugin: simplified single-level A&J pass (see `pass/README.md`), later the cost model |
 | `bench/aj-artifact/` | A&J artifact, git submodule pinned to `629b160` (MIT) |
 | `bench/nas-compat.h` | Prototypes NAS IS needs under clang ≥ 16 |
 | `scripts/` | Build, run, summarise; every number in the report comes from here |
@@ -40,4 +40,4 @@ scripts/summarize.py data/raw/phase0/runs.csv --md
 ## What is reused and what is new
 
 - Reused: NAS IS/CG, RandomAccess, HJ-2/8, Graph500 sources and manual-prefetch variants from the A&J artifact; LLVM.
-- New: everything under `scripts/`, `bench/nas-compat.h`, and `pass/` (port and cost model).
+- New: everything under `scripts/`, `bench/nas-compat.h`, and `pass/` (simplified single-level reimplementation of A&J's technique, not a port of their code; then the cost model).

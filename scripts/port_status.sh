@@ -6,7 +6,8 @@
 # Compiles each A&J kernel to IR at $CFLAGS_BASE, once without and once with the
 # plugin, and counts calls to @llvm.prefetch. Pass-agnostic: it does not depend
 # on your pass's name, remarks or flags. Also tries the opt route, in case the
-# pass is only registered for `opt -passes=` and not at a clang extension point.
+# pass is only registered for `opt -passes=` and not at a clang extension point
+# (for pass/IndirectPrefetch: OPT_PASSES=indirect-prefetch).
 #
 # State A: fires on all kernels AND you already have C1-C5 numbers
 # State B: fires on IS or a subset
@@ -38,7 +39,7 @@ for k in is cg randacc hj2 hj8 graph500; do
   if "$CC" $CFLAGS_BASE -w -S -emit-llvm $(kflags $k) -o "$tmp/$k.ll" 2>"$tmp/$k.err"
   then base=$(npf "$tmp/$k.ll"); else base=ERR; fi
   # shellcheck disable=SC2086
-  if "$CC" $CFLAGS_BASE -w -S -emit-llvm -fpass-plugin="$PLUGIN" $PASS_ARGS $(kflags $k) -o "$tmp/$k.p.ll" 2>"$tmp/$k.p.err"
+  if "$CC" $CFLAGS_BASE -w -S -emit-llvm -fpass-plugin="$PLUGIN" -Xclang -load -Xclang "$PLUGIN" $PASS_ARGS $(kflags $k) -o "$tmp/$k.p.ll" 2>"$tmp/$k.p.err"
   then withp=$(npf "$tmp/$k.p.ll"); else withp=ERR; fi
   # opt route: -O3 IR (no optnone) then your pass on top. Set OPT_PASSES to your
   # pass's registered name, e.g. OPT_PASSES=indirect-prefetch
@@ -59,6 +60,7 @@ echo
 if   [ $fired -eq 0 ];      then echo "=> State C: plugin fires on no kernel."
 elif [ $fired -lt $total ]; then echo "=> State B: fires on $fired of $total kernels (HJ-8 not counted). Nov 18 freeze applies."
 else echo "=> Fires on all $total kernels (HJ-8 not counted): State A if you already have C1-C5 numbers, else treat as B."; fi
-echo "(HJ-8's list walk is expected not to fire; A&J's own pass could not follow it.)"
+echo "(HJ-8 is not counted: a single-level pass can only cover the first load of its"
+echo " 4-deep chain, as A&J's pass also could not follow it. C4 uses the manual variants.)"
 } | tee "$log"
 rm -rf "$tmp"

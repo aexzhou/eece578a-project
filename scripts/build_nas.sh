@@ -6,7 +6,8 @@
 #   no            B0: clang $CFLAGS_BASE, no prefetches (is.c / cg.c)
 #   man           A&J manual prefetches, stride + indirect, distance d (default 64)
 #   man-nostride  A&J manual prefetches, indirect only, distance d (for C3)
-#   port          is.c / cg.c through the ported pass ($PLUGIN, $PASS_ARGS)
+#   port          is.c / cg.c through pass/IndirectPrefetch ($PLUGIN), c = d (default 64)
+#   port-nostride same, indirect prefetch only (for C3)
 #
 # Output: build/$MACHINE/<bench>-<class>-<cfg>[-d<d>] plus a .cmd file with the
 # exact commands and a prefetch-instruction count as a sanity check.
@@ -49,10 +50,15 @@ case "$cfg" in
   no)           file="$src/$bench.c";     defs=() ;;
   man)          file="$src/${bench}swpf.c"; defs=(-DFETCHDIST="$d" -DSTRIDE); name+="-d$d" ;;
   man-nostride) file="$src/${bench}swpf.c"; defs=(-DFETCHDIST="$d");          name+="-d$d" ;;
-  port)         file="$src/$bench.c";     defs=()
-                [ -n "$PLUGIN" ] || { echo "set PLUGIN in env.sh" >&2; exit 1; }
+  port|port-nostride)
+                file="$src/$bench.c";     defs=(); name+="-d$d"
+                [ -f "$PLUGIN" ] || { echo "PLUGIN='$PLUGIN' not found; build pass/ first" >&2; exit 1; }
+                # -Xclang -load makes the plugin's -mllvm options known to clang;
+                # -fpass-plugin alone loads it too late for option parsing.
+                stride=true; [ "$cfg" = port-nostride ] && stride=false
                 # shellcheck disable=SC2206
-                extra+=(-fpass-plugin="$PLUGIN" $PASS_ARGS) ;;
+                extra+=(-fpass-plugin="$PLUGIN" -Xclang -load -Xclang "$PLUGIN"
+                        -mllvm -ipf-distance="$d" -mllvm -ipf-stride=$stride $PASS_ARGS) ;;
   *) echo "unknown config $cfg" >&2; exit 1 ;;
 esac
 
@@ -70,4 +76,4 @@ echo "built $out  (prefetch insns: $npf)"
 
 # Sanity: the baseline must have none, the manual variants must have some.
 if [ "$cfg" = no ] && [ "$npf" -ne 0 ]; then echo "WARNING: B0 contains prefetches" >&2; fi
-if [[ "$cfg" == man* ]] && [ "$npf" -eq 0 ]; then echo "ERROR: manual variant has no prefetches" >&2; exit 1; fi
+if [[ "$cfg" == man* || "$cfg" == port* ]] && [ "$npf" -eq 0 ]; then echo "ERROR: $cfg build has no prefetches" >&2; exit 1; fi
