@@ -1,0 +1,18 @@
+utc=2026-11-14T03:47:18Z
+machine=adl host=uriscv
+kernel=Linux 6.12.107+deb13-amd64 x86_64
+cpu_model=12th Gen Intel(R) Core(TM) i7-12700KF
+microcode=0x3d
+pin_cpu=2 governor=performance epp=performance
+cur_khz=1440608 max_khz=3600000
+no_turbo=1
+smt_siblings=2 online=0-2,4-19
+thp_enabled=[always] madvise never
+thp_defrag=always defer defer+madvise [madvise] never
+perf_event_paranoid=
+loadavg=0.08 0.08 0.02 1/1140 1483164
+clang=clang version 23.1.4 (https://github.com/llvm/llvm-project.git 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5)
+clang_path=/home/zhou/llvm-project/build/bin/clang
+aj_commit=629b1606a0e8e67469261ea5e55df891398a7115
+repo_commit=dfdda0d7c6e45ae13e34cc095c8e383cbd6b36e9-dirty
+plugin=none
