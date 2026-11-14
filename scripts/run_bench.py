@@ -16,20 +16,29 @@
 Binary names follow build_nas.sh: <bench>-<class>-<config>[-d<N>].
 Stdlib only.
 """
-import argparse, csv, hashlib, os, random, re, shutil, subprocess, sys, tempfile, time
+import argparse, csv, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 
-# Per-benchmark output parsing: (regex for the kernel time, success test).
+# Per-benchmark output parsing: (regex for the kernel time, completion test,
+# signature extractor or None).
 # IS: "time : X" is clock() around the timed iterations (CPU time, 6 decimals).
 #     c_print_results' "Time in seconds" is timer_read() on a timer that IS
-#     never starts, so it is NOT used. IS prints no success line; failure shows
-#     up as "Failed partial verification" or "keys out of sort".
+#     never starts, so it is NOT used. IS verifies itself: failure shows up as
+#     "Failed partial verification" or "keys out of sort".
 # CG: "Time in seconds" is wall time from gettimeofday (2 decimals).
+#     A&J's CG runs 10 power iterations, not class B's 75, so NAS's zeta check
+#     never passes (and prints nothing). Instead the per-iteration ||r|| and
+#     zeta lines are the signature: every build must reproduce the -O3 (`no`)
+#     build's lines exactly. Prefetching changes no arithmetic, so a mismatch
+#     means a miscompile.
+CG_ITER = re.compile(r"^\s+(\d+)\s+([-+0-9.eE]+)\s*([-+0-9.eE]+)\s*$", re.M)
 PARSERS = {
     "is": (re.compile(r"^time : ([0-9.]+)", re.M),
-           lambda o: "IS Benchmark Completed" in o and "Failed" not in o and "out of sort" not in o),
+           lambda o: "IS Benchmark Completed" in o and "Failed" not in o and "out of sort" not in o,
+           None),
     "cg": (re.compile(r"Time in seconds =\s+([0-9.]+)"),
-           lambda o: "VERIFICATION SUCCESSFUL" in o),
+           lambda o: "Benchmark completed" in o and len(CG_ITER.findall(o)) > 0,
+           lambda o: "\n".join(" ".join(t) for t in CG_ITER.findall(o))),
 }
 
 FIELDS = ["batch", "machine", "benchmark", "input", "config", "d", "binary", "run",
@@ -130,6 +139,30 @@ def main():
         print("[harness] taskset not available; NOT pinned", file=sys.stderr)
     events = "instructions,cycles,LLC-load-misses"
 
+    ref_path = os.path.join(repo, "data", "raw", f"references-{machine}.json")
+    refs = json.load(open(ref_path)) if os.path.exists(ref_path) else {}
+
+    def check_signature(path, meta, out):
+        """Compare against the -O3 build's signature; set it from a `no` build."""
+        sig_fn = PARSERS[meta["bench"]][2]
+        if sig_fn is None:
+            return True
+        key = f"{meta['bench']}-{meta['input']}"
+        sig = sig_fn(out)
+        if meta["config"] == "no":
+            if key not in refs:
+                refs[key] = sig
+                json.dump(refs, open(ref_path, "w"), indent=1)
+                print(f"[harness] reference output for {key} recorded from {os.path.basename(path)}")
+            return refs[key] == sig
+        if key not in refs:
+            base = os.path.join(os.path.dirname(path), f"{key}-no")
+            if not os.path.exists(base):
+                sys.exit(f"[harness] no reference output for {key}: build {base} first")
+            pr0, _, _ = run_once(base)
+            check_signature(base, dict(meta, config="no"), pr0.stdout + pr0.stderr)
+        return refs[key] == sig
+
     def run_once(path):
         perf_out = tempfile.NamedTemporaryFile(delete=False, suffix=".perf").name
         cmd = pin + (["perf", "stat", "-x,", "-o", perf_out, "-e", events, "--"] if use_perf else []) + [path]
@@ -144,7 +177,9 @@ def main():
         for (p, meta, h) in bins:
             if any(j[0] == p for j in jobs):
                 for _ in range(a.warmup):
-                    run_once(p)
+                    pr, _, _ = run_once(p)
+                    if meta["config"] == "no":   # lets the reference exist before shuffled runs
+                        check_signature(p, meta, pr.stdout + pr.stderr)
 
     new = not os.path.exists(csv_path)
     with open(csv_path, "a", newline="") as fh:
@@ -154,13 +189,14 @@ def main():
         for i, (p, meta, h, r) in enumerate(jobs, 1):
             pr, wall, cnt = run_once(p)
             out = pr.stdout + pr.stderr
-            rx, ok = PARSERS[meta["bench"]]
+            rx, ok, _ = PARSERS[meta["bench"]]
             m = rx.search(out)
-            if pr.returncode != 0 or not ok(out) or not m:
+            if pr.returncode != 0 or not ok(out) or not m or not check_signature(p, meta, out):
                 log = os.path.join(os.path.dirname(csv_path), f"FAILED-{os.path.basename(p)}-r{r}.log")
                 open(log, "w").write(out)
-                sys.exit(f"[harness] ABORT: {os.path.basename(p)} run {r} failed verification "
-                         f"or timing parse (rc={pr.returncode}); output in {log}")
+                sys.exit(f"[harness] ABORT: {os.path.basename(p)} run {r} failed verification, "
+                         f"output differs from -O3, or no time found (rc={pr.returncode}); "
+                         f"output in {log}")
             ins, atom = cnt.get("instructions"), cnt.get("atom_instructions")
             if ins and atom and atom > 0.01 * ins:
                 print(f"[harness] WARNING: {atom} instructions on E-cores; pinning leaked", file=sys.stderr)
