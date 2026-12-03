@@ -1,0 +1,26 @@
+# machine1 environment, written by scripts/machine_env.sh
+utc=2026-12-03T02:47:25Z
+machine_tag=adl host=uriscv
+config=config/machine1.env sha256=1e29fc4e4597c54e
+kernel=Linux 6.12.107+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.107-1 (2026-08-29) x86_64
+cpu_model=12th Gen Intel(R) Core(TM) i7-12700KF
+microcode=0x3d
+pin_cpu=2 governor=performance epp=performance
+governors_all=19 performance
+n/a
+scaling_driver=intel_pstate
+min_khz=800000 max_khz=3600000
+turbo=off (intel_pstate/no_turbo=1)
+smt_siblings=2 online=0-2,4-19
+thp_enabled=[always] madvise never
+thp_defrag=always defer defer+madvise [madvise] never
+aslr=2
+perf_event_paranoid=1
+clang=clang version 23.1.4 (https://github.com/llvm/llvm-project.git 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5)
+clang_path=/home/zhou/llvm-project/build/bin/clang
+opt=LLVM version 23.1.4
+cflags_base=-O3 -march=alderlake
+pass_commit=bdc23e9
+repo_commit=2bce060
+plugin=/home/zhou/eece578/project/pass/build/IndirectPrefetch.so sha256=14ad6b0ebab09fb4
+aj_commit=629b160
