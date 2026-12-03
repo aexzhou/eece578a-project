@@ -1,0 +1,29 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='340' height='240' viewBox='0 0 340 240'>
+<rect width='100%' height='100%' fill='#ffffff'/>
+<text x='46.0' y='18.0' font-size='12' text-anchor='start' fill='#191919' font-weight='bold' font-family='Helvetica, Arial, sans-serif'>Regret vs per-iteration work (mb)</text>
+<line x1='46.0' y1='200.0' x2='260.0' y2='200.0' stroke='#e6e6e6' stroke-width='1'/>
+<text x='42.0' y='203.0' font-size='9' text-anchor='end' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0%</text>
+<line x1='46.0' y1='154.2' x2='260.0' y2='154.2' stroke='#e6e6e6' stroke-width='1'/>
+<text x='42.0' y='157.2' font-size='9' text-anchor='end' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>50%</text>
+<line x1='46.0' y1='108.4' x2='260.0' y2='108.4' stroke='#e6e6e6' stroke-width='1'/>
+<text x='42.0' y='111.4' font-size='9' text-anchor='end' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>100%</text>
+<line x1='46.0' y1='62.6' x2='260.0' y2='62.6' stroke='#e6e6e6' stroke-width='1'/>
+<text x='42.0' y='65.6' font-size='9' text-anchor='end' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>150%</text>
+<text x='46.0' y='214.0' font-size='9' text-anchor='middle' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>0</text>
+<text x='117.3' y='214.0' font-size='9' text-anchor='middle' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>4</text>
+<text x='188.7' y='214.0' font-size='9' text-anchor='middle' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>16</text>
+<text x='260.0' y='214.0' font-size='9' text-anchor='middle' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>64</text>
+<text x='153.0' y='232.0' font-size='9' text-anchor='middle' fill='#666666' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>hash steps per iteration (WORK)</text>
+<polyline points='46.0,199.7 117.3,198.9 188.7,198.1 260.0,198.3' fill='none' stroke='#257de0' stroke-width='2'/>
+<circle cx='46.0' cy='199.7' r='4' fill='#257de0' stroke='#ffffff' stroke-width='1.5'/>
+<circle cx='117.3' cy='198.9' r='4' fill='#257de0' stroke='#ffffff' stroke-width='1.5'/>
+<circle cx='188.7' cy='198.1' r='4' fill='#257de0' stroke='#ffffff' stroke-width='1.5'/>
+<circle cx='260.0' cy='198.3' r='4' fill='#257de0' stroke='#ffffff' stroke-width='1.5'/>
+<text x='268.0' y='197.3' font-size='9' text-anchor='start' fill='#191919' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>B2 = B3: d=64</text>
+<polyline points='46.0,198.7 117.3,176.6 188.7,61.7 260.0,98.1' fill='none' stroke='#00b894' stroke-width='2'/>
+<polygon points='46.0,193.7 51.0,198.7 46.0,203.7 41.0,198.7' fill='#00b894' stroke='#ffffff' stroke-width='1.5'/>
+<polygon points='117.3,171.6 122.3,176.6 117.3,181.6 112.3,176.6' fill='#00b894' stroke='#ffffff' stroke-width='1.5'/>
+<polygon points='188.7,56.7 193.7,61.7 188.7,66.7 183.7,61.7' fill='#00b894' stroke='#ffffff' stroke-width='1.5'/>
+<polygon points='260.0,93.1 265.0,98.1 260.0,103.1 255.0,98.1' fill='#00b894' stroke='#ffffff' stroke-width='1.5'/>
+<text x='268.0' y='105.1' font-size='9' text-anchor='start' fill='#191919' font-weight='normal' font-family='Helvetica, Arial, sans-serif'>B4: model</text>
+</svg>

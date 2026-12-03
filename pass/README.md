@@ -66,6 +66,33 @@ scripts/build_nas.sh is B port 64; scripts/build_nas.sh is B port-nostride 64
 |---|---|---|
 | `-ipf-distance=<c>` | 64 | look-ahead in iterations: stride at +c, indirect at +c/2 |
 | `-ipf-stride=false` | true | indirect prefetch only (claim C3) |
+| `-ipf-model` | false | choose c per loop with equation (1) instead of `-ipf-distance` |
+| `-ipf-lat=<cycles>` | — | model: memory latency L (`scripts/measure_latency.py`); required with `-ipf-model` |
+| `-ipf-alpha`, `-ipf-beta` | 0.5, 1.0 | model: L2 share and latency scale (fixed on IS-B) |
+| `-ipf-l2-bytes`, `-ipf-line-bytes` | 1310720, 64 | model: C_L2 and B |
+| `-ipf-trip-cap-div` | 5 | model: cap d at N/5 when SCEV knows the trip count N |
+
+## Distance model (Steps 7-8)
+
+Every transformed loop gets a `distance:` remark (`-Rpass=indirect-prefetch`), in fixed
+mode too, so Tc is visible for every kernel:
+
+```
+d = min( t * ceil(beta * L / Tc),  floor(alpha * C_L2 / (t * B)) ),   t = 2
+d = min(d, N / 5)            if SCEV knows the trip count N (stands in for A&J's hoisting)
+stride prefetch at +d, indirect at +ceil(d/2)
+```
+
+- **Tc** = sum of TTI `TCK_RecipThroughput` costs over the loop's own blocks (no branch
+  weights, inner loops not counted), **plus the code the pass inserts**: the clamped
+  look-ahead load, the cloned address arithmetic, the clamp (add + umin; the scale and GEP
+  fold into an x86 addressing mode) and one prefetch per stage. The inserted code's size
+  does not depend on d, so there is no circularity.
+- Reciprocal throughput, not latency: an out-of-order core overlaps independent iterations.
+  A loop-carried chain (CG's FMA reduction) violates this, and Tc then underestimates.
+- The remark names the binding term (`latency`, `L2 capacity`, `trip count`).
+- `scripts/build_nas.sh <bench> <input> model` passes the constants from `config/<machine>.env`
+  and saves the remarks to `build/<machine>/<name>.remarks`; the chosen d is copied into the `.cmd`.
 
 ## LLVM 23
 

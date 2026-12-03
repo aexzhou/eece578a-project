@@ -1,0 +1,27 @@
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:720:14: remark: distance: d=32 (bound: latency); Tc=16.0 cycles/iter (body 8.0 over 12 insts, inserted 8.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=32 d_L2=5120 [-Rpass=indirect-prefetch]
+  720 |         rowstr[j] = rowstr[j] + 1;
+      |                     ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:720:14: remark: prefetching indirect load: c=32, indirect at +16, stride at +32, cloned 3 instruction(s) [-Rpass=indirect-prefetch]
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:738:6: remark: distance: d=22 (bound: latency); Tc=24.0 cycles/iter (body 16.0 over 20 insts, inserted 8.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=22 d_L2=5120 [-Rpass=indirect-prefetch]
+  738 |         k = rowstr[j];
+      |             ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:738:6: remark: prefetching indirect load: c=22, indirect at +11, stride at +22, cloned 2 instruction(s) [-Rpass=indirect-prefetch]
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:770:20: remark: distance: d=16 (bound: latency); Tc=32.0 cycles/iter (body 19.0 over 27 insts, inserted 13.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=16 d_L2=5120 [-Rpass=indirect-prefetch]
+  770 |             x[i] = x[i] + a[k];
+      |                    ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:770:20: remark: prefetching indirect load: c=16, indirect at +8, stride at +16, cloned 2 instruction(s) [-Rpass=indirect-prefetch]
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:771:18: remark: prefetching indirect load: c=16, indirect at +8, stride at +16, cloned 2 instruction(s) [-Rpass=indirect-prefetch]
+  771 |             if ( mark[i] == FALSE && x[i] != 0.0) {
+      |                  ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:784:18: remark: distance: d=22 (bound: latency); Tc=24.0 cycles/iter (body 16.0 over 23 insts, inserted 8.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=22 d_L2=5120 [-Rpass=indirect-prefetch]
+  784 |             xi = x[i];
+      |                  ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:784:18: remark: prefetching indirect load: c=22, indirect at +11, stride at +22, cloned 2 instruction(s) [-Rpass=indirect-prefetch]
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:423:20: remark: distance: d=30 (bound: latency); Tc=17.0 cycles/iter (body 9.0 over 13 insts, inserted 8.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=30 d_L2=5120 [-Rpass=indirect-prefetch]
+  423 |                 sum = sum + a[k]*p[colidx[k]];
+      |                                  ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:423:20: remark: prefetching indirect load: c=30, indirect at +15, stride at +30, cloned 2 instruction(s) [-Rpass=indirect-prefetch]
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:538:26: remark: distance: d=30 (bound: latency); Tc=17.0 cycles/iter (body 9.0 over 13 insts, inserted 8.0); t=2; trip count unknown; L=312.0 beta=0.800 alpha=0.50 d_lat=30 d_L2=5120 [-Rpass=indirect-prefetch]
+  538 |             d = d + a[k]*z[colidx[k]];
+      |                          ^
+/home/zhou/eece578/project/bench/aj-artifact/program/nas-cg/cg.c:538:26: remark: prefetching indirect load: c=30, indirect at +15, stride at +30, cloned 2 instruction(s) [-Rpass=indirect-prefetch]

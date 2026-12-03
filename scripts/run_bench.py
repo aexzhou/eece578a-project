@@ -49,6 +49,15 @@ PARSERS = {
     "cg": (re.compile(r"Time in seconds =\s+([0-9.]+)"),
            lambda o: "Benchmark completed" in o and len(CG_ITER.findall(o)) > 0,
            lambda o: "\n".join(" ".join(t) for t in CG_ITER.findall(o))),
+    # RandomAccess through bench/randacc-driver.c: "time : X" is wall time of
+    # table init + updates; the table checksum must match the -O3 build's.
+    "randacc": (re.compile(r"^time : ([0-9.]+)", re.M),
+                lambda o: "randacc completed" in o,
+                lambda o: "\n".join(re.findall(r"^(?:table_words|checksum) .*$", o, re.M))),
+    # Microbenchmark (bench/microbench): same contract as randacc.
+    "mb": (re.compile(r"^time : ([0-9.]+)", re.M),
+           lambda o: "mb completed" in o,
+           lambda o: "\n".join(re.findall(r"^checksum .*$", o, re.M))),
 }
 
 FIELDS = ["batch", "machine", "benchmark", "input", "config", "d", "binary", "run",
@@ -88,11 +97,13 @@ def parse_perf(path):
         if len(f) < 3:
             continue
         val, ev = f[0], f[2]
+        atom = "cpu_atom" in ev
         try:
             v = int(float(val))
         except ValueError:          # <not counted> / <not supported>
-            v = None
-        atom = "cpu_atom" in ev
+            # A cpu_atom event is <not counted> when the process never ran on an
+            # E-core: that is pinning working, so record 0. Elsewhere it is missing data.
+            v = 0 if atom and val.strip() == "<not counted>" else None
         if "instructions" in ev:
             out["atom_instructions" if atom else "instructions"] = v
         elif "cycles" in ev and not atom:
@@ -271,7 +282,7 @@ def main():
                 print("[harness] WARNING: perf counted nothing; counter columns will be empty. "
                       "perf said:\n" + cnt["_raw"].rstrip(), file=sys.stderr)
             ins, atom = cnt.get("instructions"), cnt.get("atom_instructions")
-            if ins and atom and atom > 0.01 * ins:
+            if atom and atom > 0.01 * (ins or 0):
                 print(f"[harness] WARNING: {atom} instructions on E-cores; pinning leaked", file=sys.stderr)
             w.writerow({
                 "batch": a.batch, "machine": machine, "benchmark": meta["bench"],

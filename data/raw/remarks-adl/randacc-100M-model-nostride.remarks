@@ -1,0 +1,4 @@
+/home/zhou/eece578/project/bench/aj-artifact/program/randacc/randacc.c:125:37: remark: distance: d=24 (bound: latency); Tc=21.0 cycles/iter (body 12.0 over 16 insts, inserted 9.0); t=2; trip count 128; L=312.0 beta=0.800 alpha=0.50 d_lat=24 d_L2=5120 [-Rpass=indirect-prefetch]
+  125 |       Table[ran[j] & (TableSize-1)] ^= ran[j];
+      |                                     ^
+/home/zhou/eece578/project/bench/aj-artifact/program/randacc/randacc.c:125:37: remark: prefetching indirect load: c=24, indirect at +12, stride off0, cloned 6 instruction(s) [-Rpass=indirect-prefetch]

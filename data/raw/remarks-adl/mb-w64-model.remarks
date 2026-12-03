@@ -1,0 +1,4 @@
+/home/zhou/eece578/project/bench/microbench/mb.c:63:22: remark: distance: d=2 (bound: latency); Tc=332.0 cycles/iter (body 325.0 over 267 insts, inserted 7.0); t=2; trip count 16777216; L=312.0 beta=0.800 alpha=0.50 d_lat=2 d_L2=5120 [-Rpass=indirect-prefetch]
+   63 |         uint64_t v = A[B[j]];
+      |                      ^
+/home/zhou/eece578/project/bench/microbench/mb.c:63:22: remark: prefetching indirect load: c=2, indirect at +1, stride at +2, cloned 2 instruction(s) [-Rpass=indirect-prefetch]

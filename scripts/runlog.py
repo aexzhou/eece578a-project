@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 REPO = os.environ.get("REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG_ROOT = os.path.join(REPO, "log")
 SYS = "/sys/devices/system/cpu"
+UNCORE = f"{SYS}/intel_uncore_frequency/package_00_die_00"   # prep_machine1.sh pins min = max
 PREP_STATE = "/var/tmp/eece578-prep.state"     # written by prep_machine1.sh on
 
 # Settings from env.sh / config/<machine>.env recorded in every header.
@@ -141,6 +142,8 @@ def timing_state(cpu):
         "thp_enabled": _bracket(_read("/sys/kernel/mm/transparent_hugepage/enabled")),
         "thp_defrag": _bracket(_read("/sys/kernel/mm/transparent_hugepage/defrag")),
         "aslr": _read("/proc/sys/kernel/randomize_va_space"),
+        "uncore_min_khz": _read(f"{UNCORE}/min_freq_khz"),
+        "uncore_max_khz": _read(f"{UNCORE}/max_freq_khz"),
     }
 
 
@@ -204,6 +207,9 @@ def preflight(cpu, use_perf):
     else:
         if prep.get("cpu") != str(cpu):
             problems.append(f"prep_machine1.sh prepared CPU {prep.get('cpu')}, but pinning to CPU {cpu}")
+        if st["uncore_min_khz"] is not None and st["uncore_min_khz"] != st["uncore_max_khz"]:
+            problems.append(f"uncore clock not pinned (min {st['uncore_min_khz']} != max "
+                            f"{st['uncore_max_khz']} kHz): rerun sudo -E scripts/prep_machine1.sh on")
         sib = prep.get("sibling")
         if sib and _read(f"{SYS}/cpu{sib}/online") != "0":
             problems.append(f"SMT sibling CPU {sib} of CPU {cpu} is online")
