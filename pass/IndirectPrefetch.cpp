@@ -52,7 +52,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
-#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Plugins/PassPlugin.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
@@ -80,7 +80,7 @@ struct Candidate {
   SmallVector<Instruction *, 8> Chain;       // Index (excl.) .. Target ptr, defs first
 };
 
-// Post-order walk from V back towards the index load. Fills C.Chain with the
+// Post-order walk from V back towards the index load. Fills C.Chain with the | Backward DDG DFS
 // pure instructions to clone (operands before users). Returns false if the
 // address depends on anything we cannot or may not clone.
 bool walk(Value *V, Loop *L, LoopInfo &LInfo, ScalarEvolution &SE,
@@ -102,7 +102,7 @@ bool walk(Value *V, Loop *L, LoopInfo &LInfo, ScalarEvolution &SE,
     // reusing it adds no memory access at all.
     if (LI != C.Index && SE.isLoopInvariant(SE.getSCEV(LI->getPointerOperand()), L))
       return true;
-    if (C.Index && C.Index != LI) {
+    if (C.Index && C.Index != LI) { // Stop at 1 dependent load. Covers IS, CG, RandomAccess, HJ-2, first level of HJ-8/Graph500
       Why = "address depends on more than one load (multi-level chain)";
       return false;
     }
@@ -123,7 +123,7 @@ bool walk(Value *V, Loop *L, LoopInfo &LInfo, ScalarEvolution &SE,
   }
   if (isa<PHINode>(I) || I->mayReadOrWriteMemory() || I->mayHaveSideEffects() ||
       I->isTerminator()) {
-    Why = "address depends on a phi, call or memory operation";
+    Why = "address depends on a phi, call or memory operation"; // Ainsworth & Jones, Alg. 1 lines 35-40, S4.1
     return false;
   }
   for (Value *Op : I->operands())
@@ -205,13 +205,13 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
     if (Cands.empty())
       return false;
 
-    // Loop-level legality for the clamped look-ahead load.
+    // Loop-level legality for the clamped look-ahead load. Loop bound clamping when array allocation sizes aren't known. (S4.2)
     BasicBlock *Latch = L->getLoopLatch();
     const SCEV *BTC = SE.getBackedgeTakenCount(L);
     std::string LoopWhy;
     if (!L->getLoopPreheader())
       LoopWhy = "loop has no preheader";
-    else if (!Latch || L->getExitingBlock() != Latch)
+    else if (!Latch || L->getExitingBlock() != Latch) // no early exits in L
       LoopWhy = "loop does not exit only from its latch";
     else if (isa<SCEVCouldNotCompute>(BTC))
       LoopWhy = "trip count is not computable, so the look-ahead load cannot be clamped";
@@ -224,8 +224,8 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
     LLVMContext &Ctx = L->getHeader()->getContext();
     Type *I64 = Type::getInt64Ty(Ctx);
     const SCEV *Last = SE.getNoopOrZeroExtend(BTC, I64);
-    SCEVExpander Exp(SE, DL, "ipf");
-    unsigned D = std::max(1u, (unsigned)Distance);
+    SCEVExpander Exp(SE, "ipf");
+    unsigned D = std::max(1u, (unsigned)Distance); // offsets = c(t-l)/l, with default c=64
     unsigned DInd = std::max(1u, D / 2);
 
     // &B[s + min(iter + K, last) * step]
@@ -277,7 +277,7 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
 
       DenseMap<Value *, Value *> VMap;
       VMap[C.Index] = NewIdx;
-      for (Instruction *I : C.Chain) {
+      for (Instruction *I : C.Chain) { // Cloning address chain & replacing final load with prefetch (Alg. 1 lines 45-54, S4.3, Fig 3)
         Instruction *Cl = I->clone();
         for (Use &U : Cl->operands())
           if (auto It = VMap.find(U.get()); It != VMap.end())
