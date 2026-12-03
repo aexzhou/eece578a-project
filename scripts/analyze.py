@@ -22,7 +22,7 @@ Definitions (fixed before looking at sweep 2; see work/overnight-notes.md):
     B3 = the single fixed d with the best geomean over kernels (chosen on odd runs)
     B4 = the model's d (the `model` build)
 """
-import argparse, csv, math, random, re, statistics as st, sys
+import argparse, csv, math, os, random, re, statistics as st, sys
 from collections import defaultdict
 
 NBOOT = 4000
@@ -73,10 +73,19 @@ HOT = {"is": "is.c:392", "cg": "cg.c:423", "randacc": "randacc.c:125", "mb": "mb
 
 
 def model_d(binary, build_dir):
-    """The d the model chose for the kernel's hot loop, from <binary>.remarks."""
-    try:
-        txt = open(f"{build_dir}/{binary}.remarks").read()
-    except (OSError, TypeError):
+    """The d the model chose for the kernel's hot loop, from <binary>.remarks:
+    in the build directory if present, else the committed copy in
+    data/raw/remarks-<machine>/ (so a clean clone can regenerate the figures)."""
+    if not binary:
+        return None
+    txt = None
+    for d in (build_dir, f"data/raw/remarks-{os.path.basename(os.path.normpath(build_dir))}"):
+        try:
+            txt = open(f"{d}/{binary}.remarks").read()
+            break
+        except OSError:
+            pass
+    if txt is None:
         return None
     hot = HOT.get(binary.split("-")[0], "")
     ds = [int(m) for m in re.findall(re.escape(hot) + r":\d+: remark: distance: d=(\d+)", txt)]
@@ -95,11 +104,23 @@ def main():
     ap.add_argument("csv", nargs="+")
     ap.add_argument("--build", default="build/adl", help="for the model's chosen d (.cmd files)")
     ap.add_argument("--md", help="also write the tables as Markdown here")
+    ap.add_argument("--summary", help="write per-binary median, IQR, min, max, n (Step 5) to this CSV")
     a = ap.parse_args()
     rng = random.Random(1)
     runs, meta, counters = load(a.csv)
     out = []
     P = lambda s="": (print(s), out.append(s))
+
+    if a.summary:
+        with open(a.summary, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["benchmark", "input", "config", "d", "binary", "n", "median_s", "q1_s", "q3_s", "min_s", "max_s"])
+            for b in sorted(runs, key=lambda b: (meta[b][0], meta[b][1], meta[b][2], int(meta[b][3] or 0))):
+                t = sorted(x for _, x in runs[b])
+                q = st.quantiles(t, n=4) if len(t) > 1 else [t[0]] * 3
+                w.writerow([*meta[b], b, len(t), f"{st.median(t):.6f}", f"{q[0]:.6f}", f"{q[2]:.6f}",
+                            f"{t[0]:.6f}", f"{t[-1]:.6f}"])
+        print(f"wrote {a.summary}", file=sys.stderr)
 
     ks = kernels(meta)
     # ---- per-kernel speedups (C1, C3, C5) -----------------------------------
