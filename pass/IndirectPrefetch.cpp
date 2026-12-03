@@ -46,6 +46,7 @@
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
@@ -56,6 +57,9 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/Utils/LoopSimplify.h"
 #include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
+
+#include <cmath>
+#include <string>
 
 using namespace llvm;
 
@@ -68,6 +72,37 @@ static cl::opt<unsigned>
 static cl::opt<bool>
     StridePf("ipf-stride", cl::init(true),
              cl::desc("Also prefetch the index array (false = indirect only)"));
+
+// Static distance model, equation (1) of the proposal (Steps 7-8 of TODO.md):
+//
+//   d = min( t * ceil(beta * L / Tc),  floor(alpha * C_L2 / (t * B)) )
+//   then, if SCEV knows the trip count N, d = min(d, N / 5)  (replaces hoisting)
+//   offsets: stride at +d, indirect at +ceil(d/2)            (t = 2)
+//
+// L is measured once per machine (bench/ptrchase), Tc is computed here from
+// TTI. alpha and beta are fixed on IS-B only and then never changed.
+static cl::opt<bool>
+    UseModel("ipf-model", cl::init(false),
+             cl::desc("Choose c per loop with the static cost model "
+                      "instead of -ipf-distance"));
+static cl::opt<double>
+    LatCycles("ipf-lat", cl::init(0),
+              cl::desc("Model: memory latency L in core cycles (pointer chase)"));
+static cl::opt<unsigned>
+    L2Bytes("ipf-l2-bytes", cl::init(1310720),
+            cl::desc("Model: L2 capacity C_L2 in bytes"));
+static cl::opt<unsigned>
+    LineBytes("ipf-line-bytes", cl::init(64),
+              cl::desc("Model: cache line size B in bytes"));
+static cl::opt<double>
+    Alpha("ipf-alpha", cl::init(0.5),
+          cl::desc("Model: share of L2 that in-flight prefetches may fill"));
+static cl::opt<double>
+    Beta("ipf-beta", cl::init(1.0),
+         cl::desc("Model: latency scale (loaded vs unloaded latency)"));
+static cl::opt<unsigned>
+    TripCapDiv("ipf-trip-cap-div", cl::init(5),
+               cl::desc("Model: cap d at N/<this> when the trip count N is known"));
 
 namespace {
 
@@ -133,6 +168,133 @@ bool walk(Value *V, Loop *L, LoopInfo &LInfo, ScalarEvolution &SE,
   return true;
 }
 
+// ---- Static cost model (Steps 7-8) ------------------------------------------
+
+// Tc: estimated cycles per iteration of L = sum of TTI reciprocal-throughput
+// costs. Reciprocal throughput, not latency: an out-of-order core overlaps
+// independent iterations, so a loop's steady-state cost is how fast it can
+// issue, not how long one iteration's dependence chain is. (A loop-carried
+// chain, e.g. CG's FMA reduction, breaks this assumption: Tc underestimates.)
+struct LoopCost {
+  double Body = 0;      // L's own blocks, as they are before the pass
+  double Inserted = 0;  // what the pass will add (Tc includes it: the
+                        // prefetch code itself slows each iteration down)
+  unsigned NumInsts = 0;
+  bool HasSubloops = false; // inner-loop blocks are not counted
+  double total() const { return Body + Inserted; }
+};
+
+static double tcost(const TargetTransformInfo &TTI, const Instruction *I) {
+  InstructionCost C =
+      TTI.getInstructionCost(I, TargetTransformInfo::TCK_RecipThroughput);
+  return C.isValid() ? double(C.getValue()) : 0.0;
+}
+
+static LoopCost costLoop(Loop *L, LoopInfo &LInfo, ArrayRef<Candidate> Cands,
+                         const TargetTransformInfo &TTI, Type *I64) {
+  const auto K = TargetTransformInfo::TCK_RecipThroughput;
+  LoopCost R;
+  // Every block of L counts once: no branch weighting. The kernels' hot loops
+  // are single-block or nearly so; a weighted count would need profile data,
+  // which is exactly what a static model is meant to avoid.
+  for (BasicBlock *BB : L->blocks()) {
+    if (LInfo.getLoopFor(BB) != L) {
+      R.HasSubloops = true;
+      continue;
+    }
+    for (Instruction &I : *BB) {
+      R.Body += tcost(TTI, &I);
+      ++R.NumInsts;
+    }
+  }
+  // The inserted code does not exist yet, so cost the instructions it will
+  // consist of. Its size does not depend on d, so there is no circularity.
+  LLVMContext &Ctx = I64->getContext();
+  Type *I32 = Type::getInt32Ty(Ctx);
+  Type *Ptr = PointerType::getUnqual(Ctx);
+  auto icost = [&](InstructionCost C) { return C.isValid() ? double(C.getValue()) : 0.0; };
+  double Pf = icost(TTI.getIntrinsicInstrCost(
+      IntrinsicCostAttributes(Intrinsic::prefetch, Type::getVoidTy(Ctx),
+                              {Ptr, I32, I32, I32}),
+      K));
+  // min(i + k, last): an add and a umin. The scale by the stride and the GEP
+  // fold into an x86 addressing mode, so they are not counted.
+  double Clamp =
+      icost(TTI.getArithmeticInstrCost(Instruction::Add, I64, K)) +
+      icost(TTI.getIntrinsicInstrCost(
+          IntrinsicCostAttributes(Intrinsic::umin, I64, {I64, I64}), K));
+  SmallPtrSet<LoadInst *, 4> Strided;
+  for (const Candidate &C : Cands) {
+    R.Inserted += Clamp + tcost(TTI, C.Index) + Pf; // b' = B[min(..)]; prefetch A[f(b')]
+    for (Instruction *I : C.Chain)
+      R.Inserted += tcost(TTI, I);                  // cloned f()
+    if (StridePf && Strided.insert(C.Index).second)
+      R.Inserted += Clamp + Pf;                     // prefetch B[min(i + d, last)]
+  }
+  return R;
+}
+
+struct ModelChoice {
+  unsigned D = 1;
+  unsigned DLat = 0, DL2 = 0; // the two terms of equation (1); 0 = not used
+  unsigned Trip = 0;          // exact trip count from SCEV, 0 = unknown
+  const char *Bound = "";
+};
+
+static ModelChoice chooseDistance(Loop *L, ScalarEvolution &SE, double Tc,
+                                  unsigned T) {
+  ModelChoice M;
+  M.Trip = SE.getSmallConstantTripCount(L);
+  if (!UseModel) {
+    M.D = std::max(1u, (unsigned)Distance);
+    M.Bound = "fixed (-ipf-distance)";
+    return M;
+  }
+  Tc = std::max(Tc, 1.0);
+  // Latency term: each of the t stages must be issued beta*L cycles before its
+  // data is used; stages are d/t iterations apart, so d/t >= beta*L/Tc.
+  M.DLat = T * unsigned(std::ceil(Beta * LatCycles / Tc));
+  // Capacity term: d iterations in flight, t lines each, must fit in alpha*L2.
+  M.DL2 = unsigned(std::floor(Alpha * L2Bytes / double(T * LineBytes)));
+  M.D = std::min(M.DLat, M.DL2);
+  M.Bound = M.DLat <= M.DL2 ? "latency" : "L2 capacity";
+  // Short loops: prefetches for iterations that never run are pure overhead,
+  // and A&J hoist them to an outer loop instead. Without hoisting, cap d.
+  if (M.Trip && TripCapDiv && M.D > M.Trip / TripCapDiv) {
+    M.D = M.Trip / TripCapDiv;
+    M.Bound = "trip count";
+  }
+  M.D = std::max(1u, M.D);
+  return M;
+}
+
+// ore::NV has no double overload: remarks carry doubles as fixed-point text.
+static std::string fmt(double V, int Prec = 1) {
+  char Buf[32];
+  snprintf(Buf, sizeof Buf, "%.*f", Prec, V);
+  return Buf;
+}
+
+static void emitModelRemark(OptimizationRemarkEmitter &ORE, Instruction *At,
+                            const LoopCost &C, const ModelChoice &M, unsigned T) {
+  ORE.emit([&] {
+    OptimizationRemark R(DEBUG_TYPE, "Distance", At);
+    R << "distance: d=" << ore::NV("Distance", M.D) << " (bound: "
+      << ore::NV("Bound", M.Bound) << "); Tc=" << ore::NV("Tc", fmt(C.total()))
+      << " cycles/iter (body " << ore::NV("TcBody", fmt(C.Body)) << " over "
+      << ore::NV("NumInsts", C.NumInsts) << " insts, inserted "
+      << ore::NV("TcInserted", fmt(C.Inserted)) << ")"
+      << (C.HasSubloops ? ", inner loops not counted" : "") << "; t="
+      << ore::NV("t", T) << "; trip count "
+      << (M.Trip ? std::to_string(M.Trip) : std::string("unknown"));
+    if (UseModel)
+      R << "; L=" << ore::NV("L", fmt(LatCycles)) << " beta="
+        << ore::NV("beta", fmt(Beta, 3)) << " alpha=" << ore::NV("alpha", fmt(Alpha, 2))
+        << " d_lat=" << ore::NV("DLat", M.DLat) << " d_L2=" << ore::NV("DL2", M.DL2);
+    return R;
+  });
+}
+
 struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     auto &LI = FAM.getResult<LoopAnalysis>(F);
@@ -140,6 +302,9 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
     auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
     auto &ORE = FAM.getResult<OptimizationRemarkEmitterAnalysis>(F);
     auto &AC = FAM.getResult<AssumptionAnalysis>(F);
+    auto &TTI = FAM.getResult<TargetIRAnalysis>(F);
+    if (UseModel && LatCycles <= 0)
+      reportFatalUsageError("-ipf-model needs -ipf-lat=<cycles> (bench/ptrchase)");
     bool Changed = false;
     for (Loop *L : LI.getLoopsInPreorder())
       {
@@ -148,13 +313,13 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
         if (!L->isLoopSimplifyForm())
           Changed |= simplifyLoop(L, &DT, &LI, &SE, &AC, nullptr,
                                   /*PreserveLCSSA=*/false);
-        Changed |= runOnLoop(L, LI, SE, DT, ORE, F.getParent()->getDataLayout());
+        Changed |= runOnLoop(L, LI, SE, DT, TTI, ORE, F.getParent()->getDataLayout());
       }
     return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
   }
 
   bool runOnLoop(Loop *L, LoopInfo &LInfo, ScalarEvolution &SE, DominatorTree &DT,
-                 OptimizationRemarkEmitter &ORE, const DataLayout &DL) {
+                 const TargetTransformInfo &TTI, OptimizationRemarkEmitter &ORE, const DataLayout &DL) {
     // Gather candidates first; we must not see our own clones.
     SmallVector<Candidate, 4> Cands;
     // Only L's own blocks: loads in a subloop belong to that subloop's
@@ -225,8 +390,26 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
     Type *I64 = Type::getInt64Ty(Ctx);
     const SCEV *Last = SE.getNoopOrZeroExtend(BTC, I64);
     SCEVExpander Exp(SE, "ipf");
-    unsigned D = std::max(1u, (unsigned)Distance); // offsets = c(t-l)/l, with default c=64
-    unsigned DInd = std::max(1u, D / 2);
+
+    // Drop candidates whose index load does not run on every iteration before
+    // costing the loop, so Tc only counts code that will really be inserted.
+    erase_if(Cands, [&](Candidate &C) {
+      if (DT.dominates(C.Index->getParent(), Latch))
+        return false;
+      missed(ORE, C.At, "index load does not execute on every iteration");
+      return true;
+    });
+    if (Cands.empty())
+      return false;
+
+    // Distance: fixed (-ipf-distance) or the model. Offsets for a chain of
+    // t = 2 loads: offset_l = ceil(d (t - l) / t), i.e. stride +d, indirect +ceil(d/2).
+    const unsigned T = 2;
+    LoopCost Cost = costLoop(L, LInfo, Cands, TTI, I64);
+    ModelChoice M = chooseDistance(L, SE, Cost.total(), T);
+    unsigned D = M.D;
+    unsigned DInd = std::max(1u, (D + 1) / 2);
+    emitModelRemark(ORE, Cands.front().At, Cost, M, T);
 
     // &B[s + min(iter + K, last) * step]
     auto AheadAddr = [&](const SCEVAddRecExpr *AR, unsigned K) {
@@ -247,10 +430,6 @@ struct IndirectPrefetchPass : PassInfoMixin<IndirectPrefetchPass> {
 
     SmallPtrSet<LoadInst *, 4> StrideDone;
     for (Candidate &C : Cands) {
-      if (!DT.dominates(C.Index->getParent(), Latch)) {
-        missed(ORE, C.At, "index load does not execute on every iteration");
-        continue;
-      }
       Type *PtrTy = C.Index->getPointerOperandType();
 
       // 1. Stride prefetch of B, once per index load, placed before it.

@@ -49,6 +49,15 @@ PARSERS = {
     "cg": (re.compile(r"Time in seconds =\s+([0-9.]+)"),
            lambda o: "Benchmark completed" in o and len(CG_ITER.findall(o)) > 0,
            lambda o: "\n".join(" ".join(t) for t in CG_ITER.findall(o))),
+    # RandomAccess through bench/randacc-driver.c: "time : X" is wall time of
+    # table init + updates; the table checksum must match the -O3 build's.
+    "randacc": (re.compile(r"^time : ([0-9.]+)", re.M),
+                lambda o: "randacc completed" in o,
+                lambda o: "\n".join(re.findall(r"^(?:table_words|checksum) .*$", o, re.M))),
+    # Microbenchmark (bench/microbench): same contract as randacc.
+    "mb": (re.compile(r"^time : ([0-9.]+)", re.M),
+           lambda o: "mb completed" in o,
+           lambda o: "\n".join(re.findall(r"^checksum .*$", o, re.M))),
 }
 
 FIELDS = ["batch", "machine", "benchmark", "input", "config", "d", "binary", "run",

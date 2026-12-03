@@ -29,7 +29,10 @@ from run_bench import PARSERS, sha   # same correctness rules and hash as the ha
 import runlog
 
 DISTS = [1, 2, 4, 8, 16, 32, 64, 128, 256]
-TARGETS = ["is:B", "is:C", "cg:B"]      # add randacc once it builds
+TARGETS = ["is:B", "is:C", "cg:B", "randacc:100M", "mb:w0", "mb:w4", "mb:w16", "mb:w64"]
+# The model configs need the machine constants; until L_CYCLES is measured
+# (scripts/measure_latency.py) they are skipped.
+MODEL = all(os.environ.get(v) for v in ("L_CYCLES", "IPF_ALPHA", "IPF_BETA"))
 TIMEOUT = 300                            # seconds; a miscompile can loop forever
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -91,13 +94,12 @@ def main():
         # 1. Build everything first (never inside the timing loop).
         ref = build(bench, cls, "no")
 
-        names = [
-            build(bench, cls, "man", 64), 
-            build(bench, cls, "port-nostride", 64),
-            build(bench, cls, "ldp")
-            ]
+        names = [build(bench, cls, "man", 64)] if bench != "mb" else []   # mb: no manual variant
+        names += [build(bench, cls, "port-nostride", 64), build(bench, cls, "ldp")]
         
         names += [build(bench, cls, "port", d) for d in DISTS]
+        if MODEL:
+            names += [build(bench, cls, "model"), build(bench, cls, "model-nostride")]
         
 
         # 2. B0's output is the reference. It must pass its own check.
