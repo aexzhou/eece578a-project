@@ -3,19 +3,30 @@
 # kernel, CPU governor, turbo state, THP mode, microcode, clang version,
 # and the git hash of the pass.
 #
-#   scripts/machine_env.sh <X>   -> data/raw/machine<X>_env.txt
+#   scripts/machine_env.sh <X>          -> data/raw/machine<X>_env.txt
+#   scripts/machine_env.sh -o FILE [X]  -> FILE ("-" = stdout only; runlog.py
+#                                          puts this in every sweep log header)
 #
 # Run it on machine X after `prep_machine1.sh on` (if that applies), so the
 # file shows the state the timings were taken in. Re-running overwrites it;
 # the file is tracked in git, so older versions stay in history.
 set -uo pipefail
 
-X=${1:?usage: $0 <machine number, e.g. 1>}
-case "$X" in *[!0-9]*|'') echo "machine number must be an integer, got '$X'" >&2; exit 2 ;; esac
+out=""
+if [ "${1:-}" = -o ]; then out=${2:?usage: $0 -o FILE [X]}; shift 2; fi
+X=${1:-}
+if [ -z "$out" ]; then
+  [ -n "$X" ] || { echo "usage: $0 <machine number, e.g. 1>  |  $0 -o FILE [X]" >&2; exit 2; }
+  case "$X" in *[!0-9]*) echo "machine number must be an integer, got '$X'" >&2; exit 2 ;; esac
+fi
 
 ENV_QUIET=1 . "$(dirname "$0")/env.sh"
-out="$REPO/data/raw/machine${X}_env.txt"
-mkdir -p "$(dirname "$out")"
+[ -n "$out" ] || out="$REPO/data/raw/machine${X}_env.txt"
+if [ "$out" = - ]; then
+  exec 3>&1
+else
+  mkdir -p "$(dirname "$out")"; exec 3>"$out"
+fi
 
 r() { cat "$1" 2>/dev/null || echo n/a; }
 s=/sys/devices/system/cpu
@@ -84,8 +95,10 @@ s=/sys/devices/system/cpu
     echo "plugin=none"
   fi
   echo "aj_commit=$(git -C "$REPO/bench/aj-artifact" rev-parse --short HEAD 2>/dev/null || echo n/a)"
-} > "$out"
+} >&3
+exec 3>&-
 
+[ "$out" = - ] && exit 0
 cat "$out"
 grep -q -- '-dirty' "$out" && echo "WARN: uncommitted changes; commit before recording if these numbers matter." >&2
 echo "-> $out" >&2

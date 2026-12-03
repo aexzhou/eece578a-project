@@ -9,6 +9,13 @@
 * Resumable: (batch, machine, binary, run) rows already in the CSV are skipped,
   so a crashed or interrupted batch continues where it stopped.
 * Aborts on the first failed verification and writes no row for it.
+* Logs every launch to log/<batch>/run_bench-<UTC>.log (scripts/runlog.py):
+  command line, git state, config, machine snapshot, every run, and how the
+  launch ended. Failed runs' output goes to log/<batch>/FAILED-*.log.
+* Refuses to start unless the machine is timing-ready (prep_machine1.sh on,
+  perf works, code committed) and its settings match the batch's first launch
+  (log/<batch>/settings.json). Aborts if the settings change mid-sweep.
+  --force overrides both checks; the log records that it was used.
 * --perf wraps each run in `perf stat` (Linux). On the hybrid i7-12700KF perf
   splits events into cpu_core and cpu_atom; cpu_atom counts near zero confirm
   that pinning held, and the script warns if they are not.
@@ -17,6 +24,7 @@ Binary names follow build_nas.sh: <bench>-<class>-<config>[-d<N>].
 Stdlib only.
 """
 import argparse, csv, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time
+import runlog
 from datetime import datetime, timezone
 
 # Per-benchmark output parsing: (regex for the kernel time, completion test,
@@ -60,7 +68,7 @@ def git_commit(repo):
     try:
         c = subprocess.run(["git", "-C", repo, "rev-parse", "--short", "HEAD"],
                            capture_output=True, text=True, check=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", repo, "diff", "--quiet"]).returncode != 0
+        dirty = runlog.code_dirty()
         return c + ("-dirty" if dirty else "")
     except Exception:
         return "nogit"
@@ -102,7 +110,11 @@ def main():
     ap.add_argument("--perf", action="store_true", help="wrap in perf stat (Linux)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--csv", default=None, help="default data/raw/<batch>/runs.csv")
+    ap.add_argument("--force", action="store_true",
+                    help="time even if the machine is not timing-ready or its settings "
+                         "differ from this batch's first launch (recorded in the log)")
     a = ap.parse_args()
+    logdir = runlog.start(a.batch, "run_bench")
 
     repo = os.environ.get("REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     machine = os.environ.get("MACHINE", "unknown")
@@ -127,15 +139,13 @@ def main():
     verified = dict(reversed(l.split()) for l in open(vpath)) if os.path.exists(vpath) else {}
     bad = [os.path.basename(p) for p, _, h in bins if verified.get(os.path.basename(p)) != h]
     if bad:
-        sys.exit(f"[harness] not verified (run scripts/check_correct.sh): {' '.join(bad)}")
-    
+        sys.exit(f"[harness] not verified (run scripts/check_correct.py): {' '.join(bad)}")
+
     seed = a.seed if a.seed is not None else int(time.time())
     jobs = [(p, meta, h, r) for (p, meta, h) in bins for r in range(a.runs)
             if (a.batch, machine, os.path.basename(p), r) not in done]
     random.Random(seed).shuffle(jobs)
     print(f"[harness] {len(jobs)} runs to do ({len(bins)*a.runs - len(jobs)} already in {csv_path}), seed={seed}")
-    with open(os.path.join(os.path.dirname(csv_path), "seeds.log"), "a") as s:
-        s.write(f"{datetime.now(timezone.utc).isoformat()} seed={seed} jobs={len(jobs)}\n")
 
     use_perf = a.perf and shutil.which("perf") is not None
     if a.perf and not use_perf:
@@ -144,6 +154,24 @@ def main():
     if a.cpu and not pin:
         print("[harness] taskset not available; NOT pinned", file=sys.stderr)
     events = "instructions,cycles,LLC-load-misses"
+
+    # Is the machine in the state this batch must be timed in?
+    problems = runlog.preflight(a.cpu, use_perf)
+    diffs, settings_path, settings_now = runlog.batch_settings(logdir, a.cpu)
+    for p_ in problems:
+        print(f"[harness] NOT READY: {p_}", file=sys.stderr)
+    for d_ in diffs:
+        print(f"[harness] DIFFERS from this batch's first launch ({settings_path}): {d_}",
+              file=sys.stderr)
+    if problems or diffs:
+        if not a.force:
+            sys.exit("[harness] refusing to time; fix the above or pass --force")
+        print("[harness] WARNING: --force given; timing anyway", file=sys.stderr)
+    if jobs:
+        runlog.save_batch_settings(settings_path, settings_now)
+    with open(os.path.join(os.path.dirname(csv_path), "seeds.log"), "a") as s:
+        s.write(f"{datetime.now(timezone.utc).isoformat()} seed={seed} jobs={len(jobs)}\n")
+    start_state = runlog.timing_state(a.cpu)
 
     ref_path = os.path.join(repo, "data", "raw", f"references-{machine}.json")
     refs = json.load(open(ref_path)) if os.path.exists(ref_path) else {}
@@ -176,7 +204,10 @@ def main():
         pr = subprocess.run(cmd, capture_output=True, text=True, cwd=os.path.dirname(path))
         wall = time.perf_counter() - t0
         counters = parse_perf(perf_out) if use_perf else {}
-        os.unlink(perf_out)
+        if use_perf and counters.get("instructions") is None:
+            counters["_raw"] = open(perf_out).read() if os.path.exists(perf_out) else "(no perf output)"
+        if os.path.exists(perf_out):
+            os.unlink(perf_out)
         return pr, wall, counters
 
     if a.warmup:
@@ -184,6 +215,9 @@ def main():
             if any(j[0] == p for j in jobs):
                 for _ in range(a.warmup):
                     pr, _, _ = run_once(p)
+                    if pr.returncode != 0:
+                        print(f"[harness] WARNING: warm-up of {os.path.basename(p)} exited "
+                              f"rc={pr.returncode}", file=sys.stderr)
                     if meta["config"] == "no":   # lets the reference exist before shuffled runs
                         check_signature(p, meta, pr.stdout + pr.stderr)
 
@@ -192,17 +226,34 @@ def main():
         w = csv.DictWriter(fh, fieldnames=FIELDS)
         if new:
             w.writeheader()
+        t_loop, perf_warned, drift_warned = time.time(), False, False
         for i, (p, meta, h, r) in enumerate(jobs, 1):
+            changed = runlog.drift(start_state, runlog.timing_state(a.cpu))
+            if changed:
+                if not a.force:
+                    sys.exit("[harness] ABORT: machine settings changed mid-sweep: "
+                             + "; ".join(changed) + f". {i-1} runs written; fix and relaunch to resume")
+                if not drift_warned:
+                    drift_warned = True
+                    print("[harness] WARNING (--force): settings changed mid-sweep: "
+                          + "; ".join(changed), file=sys.stderr)
             pr, wall, cnt = run_once(p)
             out = pr.stdout + pr.stderr
             rx, ok, _ = PARSERS[meta["bench"]]
             m = rx.search(out)
             if pr.returncode != 0 or not ok(out) or not m or not check_signature(p, meta, out):
-                log = os.path.join(os.path.dirname(csv_path), f"FAILED-{os.path.basename(p)}-r{r}.log")
+                log = os.path.join(logdir, f"FAILED-{os.path.basename(p)}-r{r}.log")
                 open(log, "w").write(out)
+                print(f"[harness] last lines of {os.path.basename(p)} output:", file=sys.stderr)
+                for line in out.splitlines()[-15:]:
+                    print(f"    {line}", file=sys.stderr)
                 sys.exit(f"[harness] ABORT: {os.path.basename(p)} run {r} failed verification, "
                          f"output differs from -O3, or no time found (rc={pr.returncode}); "
                          f"output in {log}")
+            if "_raw" in cnt and not perf_warned:
+                perf_warned = True
+                print("[harness] WARNING: perf counted nothing; counter columns will be empty. "
+                      "perf said:\n" + cnt["_raw"].rstrip(), file=sys.stderr)
             ins, atom = cnt.get("instructions"), cnt.get("atom_instructions")
             if ins and atom and atom > 0.01 * ins:
                 print(f"[harness] WARNING: {atom} instructions on E-cores; pinning leaked", file=sys.stderr)
@@ -217,9 +268,14 @@ def main():
                 "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             })
             fh.flush()
-            print(f"[{i}/{len(jobs)}] {os.path.basename(p)} run {r}: {m.group(1)} s (process {wall:.2f} s)")
-    print(f"[harness] done -> {csv_path}")
+            el = time.time() - t_loop
+            eta = el / i * (len(jobs) - i) / 60
+            temp = runlog.package_temp()
+            print(f"[{i}/{len(jobs)}] {os.path.basename(p)} run {r}: {m.group(1)} s "
+                  f"(process {wall:.2f} s)" + (f" pkg {temp}C" if temp is not None else "")
+                  + f" eta {eta:.0f} min")
+    print(f"[harness] done: {len(jobs)} runs -> {csv_path}")
 
 
 if __name__ == "__main__":
-    main()
+    runlog.main(main)

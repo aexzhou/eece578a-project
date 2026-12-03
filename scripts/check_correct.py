@@ -8,6 +8,10 @@
 Binaries that pass go into build/$MACHINE/verified.txt as "<sha12> <name>".
 run_bench.py refuses any binary not listed there with the same hash.
 Exits 1 if anything failed. Stdlib only.
+
+Each launch is logged to log/check_correct/check-<UTC>.log (scripts/runlog.py):
+settings, every build command's output, PASS/FAIL, and the tail of any
+failing binary's output (full output stays in build/$MACHINE/check/).
 """
 
 
@@ -22,6 +26,7 @@ import os, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_bench import PARSERS, sha   # same correctness rules and hash as the harness
+import runlog
 
 DISTS = [1, 2, 4, 8, 16, 32, 64, 128, 256]
 TARGETS = ["is:B", "is:C", "cg:B"]      # add randacc once it builds
@@ -32,12 +37,27 @@ BUILD = os.environ.get("BUILD") or sys.exit("source scripts/env.sh first")
 LOGS = os.path.join(BUILD, "check")
 
 
+_seen_env = set()
+
+
 def build(bench, cls, cfg, d=None):
     """Build one binary with build_nas.sh and return its name."""
     cmd = [os.path.join(REPO, "scripts", "build_nas.sh"), bench, cls, cfg]
     if d is not None:
         cmd.append(str(d))
-    subprocess.run(cmd, check=True)      # a failed build stops everything
+    pr = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = []
+    for l in pr.stdout.splitlines():
+        if l.startswith("env.sh:"):          # every build re-sources env.sh: show each line once
+            if l in _seen_env or l.startswith("env.sh: [ ok ]"):
+                continue
+            _seen_env.add(l)
+        lines.append(l)
+    out = "\n".join(lines)
+    if out:
+        print(out)                       # through runlog's tee, so it lands in the log
+    if pr.returncode != 0:               # a failed build stops everything
+        sys.exit(f"build failed (rc={pr.returncode}): {' '.join(cmd[1:])}")
     return f"{bench}-{cls}-{cfg}" + (f"-d{d}" if d is not None else "")
 
 
@@ -61,6 +81,7 @@ def signature(bench, out):
 
 
 def main():
+    runlog.start("check_correct", "check")
     os.makedirs(LOGS, exist_ok=True)
     passed, failed = {}, []
 
@@ -94,7 +115,9 @@ def main():
                 print(f"PASS {n}")
             else:
                 failed.append(n)
-                print(f"FAIL {n}  (see {LOGS}/{n}.out)")
+                print(f"FAIL {n}  (see {LOGS}/{n}.out); last lines:")
+                for line in out.splitlines()[-15:]:
+                    print(f"    {line}")
 
     # Merge with the existing list, so checking one target keeps the others.
     vpath = os.path.join(BUILD, "verified.txt")
@@ -115,4 +138,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    runlog.main(main)
