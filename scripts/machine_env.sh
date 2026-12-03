@@ -66,6 +66,8 @@ s=/sys/devices/system/cpu
     echo "thp_enabled=$(r /sys/kernel/mm/transparent_hugepage/enabled)"
     echo "thp_defrag=$(r /sys/kernel/mm/transparent_hugepage/defrag)"
     echo "aslr=$(r /proc/sys/kernel/randomize_va_space)"
+    u=$s/intel_uncore_frequency/package_00_die_00
+    echo "uncore_khz=$(r $u/min_freq_khz)-$(r $u/max_freq_khz)"
     echo "perf_event_paranoid=$(r /proc/sys/kernel/perf_event_paranoid)"
   else
     # macOS (machine 2): no governor/THP/microcode knobs to read.

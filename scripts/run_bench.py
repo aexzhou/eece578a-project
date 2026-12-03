@@ -88,11 +88,13 @@ def parse_perf(path):
         if len(f) < 3:
             continue
         val, ev = f[0], f[2]
+        atom = "cpu_atom" in ev
         try:
             v = int(float(val))
         except ValueError:          # <not counted> / <not supported>
-            v = None
-        atom = "cpu_atom" in ev
+            # A cpu_atom event is <not counted> when the process never ran on an
+            # E-core: that is pinning working, so record 0. Elsewhere it is missing data.
+            v = 0 if atom and val.strip() == "<not counted>" else None
         if "instructions" in ev:
             out["atom_instructions" if atom else "instructions"] = v
         elif "cycles" in ev and not atom:
@@ -271,7 +273,7 @@ def main():
                 print("[harness] WARNING: perf counted nothing; counter columns will be empty. "
                       "perf said:\n" + cnt["_raw"].rstrip(), file=sys.stderr)
             ins, atom = cnt.get("instructions"), cnt.get("atom_instructions")
-            if ins and atom and atom > 0.01 * ins:
+            if atom and atom > 0.01 * (ins or 0):
                 print(f"[harness] WARNING: {atom} instructions on E-cores; pinning leaked", file=sys.stderr)
             w.writerow({
                 "batch": a.batch, "machine": machine, "benchmark": meta["bench"],
