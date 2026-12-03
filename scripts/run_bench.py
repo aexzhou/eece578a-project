@@ -38,7 +38,9 @@ from datetime import datetime, timezone
 #     never passes (and prints nothing). Instead the per-iteration ||r|| and
 #     zeta lines are the signature: every build must reproduce the -O3 (`no`)
 #     build's lines exactly. Prefetching changes no arithmetic, so a mismatch
-#     means a miscompile.
+#     means a miscompile. The reference lives in data/raw/references-<machine>.json,
+#     keyed by <bench>-<class> and tied to the `no` binary's sha: rebuilding
+#     `no` re-records it (||r|| is roundoff-level and shifts with any codegen change).
 CG_ITER = re.compile(r"^\s+(\d+)\s+([-+0-9.eE]+)\s*([-+0-9.eE]+)\s*$", re.M)
 PARSERS = {
     "is": (re.compile(r"^time : ([0-9.]+)", re.M),
@@ -177,25 +179,39 @@ def main():
     refs = json.load(open(ref_path)) if os.path.exists(ref_path) else {}
 
     def check_signature(path, meta, out):
-        """Compare against the -O3 build's signature; set it from a `no` build."""
+        """Compare against the -O3 (`no`) build's signature.
+
+        Each reference stores the sha of the `no` binary it came from. When that
+        binary is rebuilt (sha differs, or a pre-sha entry), the reference is
+        re-recorded from the current `no` binary, so a stale one never fails a run.
+        """
         sig_fn = PARSERS[meta["bench"]][2]
         if sig_fn is None:
             return True
         key = f"{meta['bench']}-{meta['input']}"
         sig = sig_fn(out)
-        if meta["config"] == "no":
-            if key not in refs:
-                refs[key] = sig
-                json.dump(refs, open(ref_path, "w"), indent=1)
-                print(f"[harness] reference output for {key} recorded from {os.path.basename(path)}")
-            return refs[key] == sig
-        if key not in refs:
-            base = os.path.join(os.path.dirname(path), f"{key}-no")
-            if not os.path.exists(base):
-                sys.exit(f"[harness] no reference output for {key}: build {base} first")
-            pr0, _, _ = run_once(base)
-            check_signature(base, dict(meta, config="no"), pr0.stdout + pr0.stderr)
-        return refs[key] == sig
+        base = path if meta["config"] == "no" else os.path.join(os.path.dirname(path), f"{key}-no")
+        if not os.path.exists(base):
+            sys.exit(f"[harness] no reference output for {key}: build {base} first")
+        base_sha = sha(base)
+        ref = refs.get(key)
+        if not isinstance(ref, dict) or ref.get("sha") != base_sha:
+            if meta["config"] == "no":
+                base_sig = sig
+            else:
+                pr0, _, _ = run_once(base)
+                out0 = pr0.stdout + pr0.stderr
+                if pr0.returncode != 0 or not PARSERS[meta["bench"]][1](out0):
+                    sys.exit(f"[harness] ABORT: reference build {os.path.basename(base)} "
+                             f"did not complete (rc={pr0.returncode}); cannot record its signature")
+                base_sig = sig_fn(out0)
+            old = ref.get("sha") if isinstance(ref, dict) else ("none" if ref is None else "pre-sha")
+            refs[key] = {"binary": os.path.basename(base), "sha": base_sha, "sig": base_sig,
+                         "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            json.dump(refs, open(ref_path, "w"), indent=1)
+            print(f"[harness] reference output for {key} recorded from "
+                  f"{os.path.basename(base)} sha={base_sha} (previous: {old})")
+        return refs[key]["sig"] == sig
 
     def run_once(path):
         perf_out = tempfile.NamedTemporaryFile(delete=False, suffix=".perf").name
