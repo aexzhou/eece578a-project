@@ -71,9 +71,12 @@ mkdir -p "$BUILD/obj"
 
 
 if [ "$cfg" = ldp ]; then
-  P=${LDP_DIST:-420}; ll="$BUILD/obj/$name.ll"; bc="$BUILD/obj/$name.ldp.bc"
+  # Bitcode, not textual .ll: .ll drops use-list order, which changed CG's
+  # codegen (LSR picked a different loop shape) even with P=0. Through .bc the
+  # P=0 build is identical to B0 on IS-B, IS-C and CG-B. Inspect with llvm-dis.
+  P=${LDP_DIST:-420}; ll="$BUILD/obj/$name.bc"; bc="$BUILD/obj/$name.ldp.bc"
   # shellcheck disable=SC2086
-  cc1=("$CC" $CFLAGS_BASE "${extra[@]}" -S -emit-llvm "$file" -o "$ll")
+  cc1=("$CC" $CFLAGS_BASE "${extra[@]}" -c -emit-llvm "$file" -o "$ll")
   opt1=("$OPT" -passes=loop-data-prefetch -prefetch-distance="$P" -cache-line-size=64 "$ll" -o "$bc")
   # shellcheck disable=SC2086
   cc1b=("$CC" $CFLAGS_BASE -Xclang -disable-llvm-passes -c "$bc" -o "$obj")
