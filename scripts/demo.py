@@ -5,15 +5,18 @@
     scripts/demo.py                  # the demo: pauses before each stage
     scripts/demo.py --no-pause       # rehearsal / screen recording, no prompts
     scripts/demo.py --kernel randacc # RandomAccess instead of NAS IS class B
+    scripts/demo.py --no-mb          # IS only, without the mb-w16 second kernel
 
 Stages (Enter = run, s = skip, q = quit at each pause; Ctrl-C aborts only the
 running stage):
   1  Compile the kernel with the plugin and the cost model; show the remarks and
-     the chosen d for the hot loop.
+     the chosen d for the hot loop. With IS (the default) the microbenchmark
+     mb.c at WORK = 16 follows, then a two-line Tc -> d summary of both.
   2  Diff the IR just before and just after IndirectPrefetchPass, so the inserted
      prefetches and the min(i + k, last) clamps are visible.
   3  Time -O3 (B0) against the pass at d = 64 (B2) and the cost model (B4),
-     pinned to $PIN_CPU, with the same output checks as run_bench.py.
+     pinned to $PIN_CPU, with the same output checks as run_bench.py; with IS,
+     the same for mb-w16. --no-mb drops the mb-w16 parts of stages 1 and 3.
   4  (optional) Legality: guard_test.c at d = 1, 64, 4096 against -O3.
   5  (optional) The main results tables from results/tables-adl.md.
 
@@ -35,6 +38,10 @@ KERNELS = {
     "randacc": dict(bench="randacc", input="100M", src="randacc/randacc.c",
                     funcs=["ra_main", "RandomAccessUpdate"], hot="randacc.c:125",
                     label="RandomAccess 100M: Table[ran[j] & (TableSize-1)] ^= ran[j]"),
+    # Second kernel beside IS in stages 1 and 3. Its source is in this repo, not $AJ.
+    "mb": dict(bench="mb", input="w16", src="bench/microbench/mb.c", src_root="repo",
+               funcs=["kernel"], hot="mb.c:63",
+               label="microbenchmark mb.c, WORK = 16: A[B[j]] + 16 hash steps per iteration"),
 }
 # (tag, build_nas.sh config, d, description)
 CONFIGS = [("B0", "no", None, "clang -O3 baseline"),
@@ -113,6 +120,9 @@ def binary_name(k, cfg, d):
 def binary_path(k, cfg, d):
     return Path(ENV["BUILD"]) / binary_name(k, cfg, d)
 
+def src_path(k):
+    return (REPO if k.get("src_root") == "repo" else Path(ENV.get("AJ", ""))) / k["src"]
+
 def read_cc1(cmd_file):
     """The compile line build_nas.sh recorded (first non-comment line of .cmd)."""
     for line in Path(cmd_file).read_text().splitlines():
@@ -162,7 +172,7 @@ def kv(msg, key, pat=r"[^\s;,)]+"):
     return m.group(1) if m else None
 
 # ---------------------------------------------------------------- preflight
-def preflight(k, args):
+def preflight(ks, args):
     rule("Pre-flight checks")
     global ENV
     ENV, report = load_env()
@@ -187,11 +197,13 @@ def preflight(k, args):
         fail(f"PLUGIN={ENV['PLUGIN']} does not exist" if ENV.get("PLUGIN") else
              "pass plugin not built: cmake -S pass -B pass/build -DLLVM_DIR=\"$LLVM_DIR\" "
              "&& cmake --build pass/build"); fatal += 1
-    src = Path(ENV.get("AJ", "")) / k["src"]
-    if src.is_file():
-        ok(f"kernel source: {short(src)}")
-    else:
-        fail(f"{src} missing (git submodule update --init)"); fatal += 1
+    for k in ks:
+        src = src_path(k)
+        if src.is_file():
+            ok(f"kernel source: {short(src)}")
+        else:
+            fail(f"{src} missing" + (" (git submodule update --init)" if k.get("src_root") != "repo" else ""))
+            fatal += 1
     for v in ("L_CYCLES", "IPF_ALPHA", "IPF_BETA", "C_L2_BYTES", "LINE_BYTES"):
         if not ENV.get(v):
             fail(f"{v} not set in config/<machine>.env (needed by the model build)"); fatal += 1
@@ -202,16 +214,17 @@ def preflight(k, args):
         return False
 
     # Binaries for stage 3, and the model .cmd/.remarks for stages 1-2.
-    for tag, cfg, d, desc in CONFIGS:
-        b = binary_path(k, cfg, d)
-        stale = (b.is_file() and cfg != "no" and plugin.stat().st_mtime > b.stat().st_mtime)
-        has_cmd = Path(str(b) + ".cmd").is_file()
-        if args.rebuild or not b.is_file() or stale or not has_cmd:
-            why = ("--rebuild" if args.rebuild else "older than the plugin" if stale
-                   else "missing" if not b.is_file() else "no .cmd file")
-            warn(f"{tag} {b.name}: {why}, building")
-            build(k, cfg, d)
-        ok(f"{tag} {short(b)}")
+    for k in ks:
+        for tag, cfg, d, desc in CONFIGS:
+            b = binary_path(k, cfg, d)
+            stale = (b.is_file() and cfg != "no" and plugin.stat().st_mtime > b.stat().st_mtime)
+            has_cmd = Path(str(b) + ".cmd").is_file()
+            if args.rebuild or not b.is_file() or stale or not has_cmd:
+                why = ("--rebuild" if args.rebuild else "older than the plugin" if stale
+                       else "missing" if not b.is_file() else "no .cmd file")
+                warn(f"{tag} {b.name}: {why}, building")
+                build(k, cfg, d)
+            ok(f"{tag} {short(b)}")
 
     if sys.platform.startswith("linux"):
         if shutil.which("taskset", path=ENV.get("PATH")):
@@ -238,7 +251,7 @@ def _read(p):
     except OSError:
         return ""
 
-def banner(k):
+def banner(ks):
     cpu = ""
     for l in _read("/proc/cpuinfo").splitlines():
         if l.startswith("model name"):
@@ -249,11 +262,34 @@ def banner(k):
     print(f"  host     {os.uname().nodename}  ({ENV.get('MACHINE')})  {cpu}")
     print(f"  compiler {cc}")
     print(f"  flags    {ENV.get('CFLAGS_BASE')}   pinned to CPU {ENV.get('PIN_CPU')}")
-    print(f"  kernel   {k['label']}")
+    for i, k in enumerate(ks):
+        print(f"  {'kernel' if i == 0 else '  + ':<8} {k['label']}")
 
 # ---------------------------------------------------------------- stage 1
-def stage_remarks(k, state):
+def stage_remarks(ks, states):
     rule("Stage 1 — compile with the plugin and the cost model")
+    for i, k in enumerate(ks):
+        if i:
+            print(); rule(f"Stage 1, second kernel — {k['label']}")
+        remarks_one(k, states[k["bench"]])
+    if len(ks) < 2:
+        return
+    print(); rule("same pass, same machine constants: d follows the loop-body cost")
+    rows = []
+    for k in ks:
+        msg = states[k["bench"]].get("hot_msg")
+        tc = re.search(r"Tc=([\d.]+)", msg or "")
+        d = kv(msg, "d", r"\d+") if msg else None
+        if tc and d:
+            rows.append((k["hot"], f"{float(tc.group(1)):g}", d))
+        else:
+            warn(f"{k['hot']}: no distance remark for the hot loop")
+    w = max((len(r[0]) for r in rows), default=0)
+    wt = max((len(r[1]) for r in rows), default=0)
+    for hot, tc, d in rows:
+        print(f"  {hot:<{w}}   Tc = {tc:>{wt}} cycles/iter  →  d = {bold(d)}")
+
+def remarks_one(k, state):
     model = binary_path(k, "model", None)
     cc1 = read_cc1(str(model) + ".cmd")
     out = Path(ENV["BUILD"]) / "demo"; out.mkdir(parents=True, exist_ok=True)
@@ -458,7 +494,13 @@ def npf(b):
     m = re.search(r"prefetch instructions in binary: (\d+)", _read(str(b) + ".cmd"))
     return m.group(1) if m else "?"
 
-def stage_time(k, state, runs):
+def stage_time(ks, states, runs):
+    for i, k in enumerate(ks):
+        if i:
+            print()
+        time_one(k, states[k["bench"]], runs, curve=i > 0)
+
+def time_one(k, state, runs, curve=False):
     rule(f"Stage 3 — run B0 / B2 / B4 live on {k['bench'].upper()}-{k['input']}")
     P, src = parsers()
     tre, complete, sig = P[k["bench"]]
@@ -515,6 +557,17 @@ def stage_time(k, state, runs):
         print(f"  {bold(tag):4} {t:>10.3f} s {bold(sp) if tag != 'B0' else sp:>9}   "
               f"{green('yes') if good else red('NO'):<9} {npf(binary_path(k, cfg, d)):>14}   {dim(sws)}")
     note("sweep medians: results/summary-adl.csv (20 interleaved runs per binary, machine prepped)")
+    if curve and d_model:
+        # Sweep points bracketing the model's d, plus B2's d = 64, from the same CSV.
+        pat = re.compile(rf"^{re.escape(binary_name(k, 'port', None))}-d(\d+)$")
+        pts = {int(m.group(1)): t for n, t in sweep.items() if (m := pat.match(n))}
+        lo = max((d for d in pts if d <= d_model), default=None)
+        hi = min((d for d in pts if d >= d_model), default=None)
+        show = sorted({d for d in (lo, hi, 64) if d in pts})
+        if show:
+            note(f"sweep d curve for {k['bench']}-{k['input']} (results/summary-adl.csv): "
+                 + ", ".join(f"d={d} {pts[d]:.3f} s" for d in show)
+                 + f", i.e. d={d_model} sits on the steep part")
 
 # ---------------------------------------------------------------- stage 4
 def stage_guard(k, state):
@@ -606,7 +659,7 @@ def stage_table(k, state):
 # ---------------------------------------------------------------- main
 STAGES = [(1, "Stage 1: compile + remarks", stage_remarks),
           (2, "Stage 2: IR diff", stage_ir),
-          (3, "Stage 3: timed runs", None),
+          (3, "Stage 3: timed runs", stage_time),
           (4, "Stage 4 (optional): guard-page legality test", stage_guard),
           (5, "Stage 5 (optional): results tables", stage_table)]
 
@@ -620,31 +673,37 @@ def main():
     ap.add_argument("--prepare", action="store_true",
                     help="pre-flight only: check, build missing/stale binaries, warm them, exit")
     ap.add_argument("--rebuild", action="store_true", help="rebuild the three binaries first")
+    ap.add_argument("--no-mb", action="store_true",
+                    help="IS only: leave out the mb-w16 second kernel in stages 1 and 3")
     ap.add_argument("--no-color", action="store_true")
     args = ap.parse_args()
     if args.no_color:
         USE_COLOR = False
     PAUSE = not args.no_pause and sys.stdin.isatty()
     k = KERNELS[args.kernel]
+    # mb-w16 rides along with IS only; stages 2, 4, 5 stay on the primary kernel.
+    ks = [k] + ([KERNELS["mb"]] if args.kernel == "is" and not args.no_mb else [])
     want = {int(s) for s in args.stages.split(",") if s.strip()}
 
     try:
-        if not preflight(k, args):
+        if not preflight(ks, args):
             return 1
         if args.prepare:
             rule("Warming the binaries (one untimed run each)")
             pin = ["taskset", "-c", str(ENV.get("PIN_CPU"))] if (
                 sys.platform.startswith("linux") and shutil.which("taskset", path=ENV.get("PATH"))) else []
-            for tag, cfg, d, _ in CONFIGS:
-                b = binary_path(k, cfg, d)
-                t0 = time.time()
-                p = subprocess.run(pin + [str(b)], cwd=REPO, env=ENV, capture_output=True, text=True)
-                (ok if p.returncode == 0 else fail)(f"{tag} {b.name}: exit {p.returncode}, {time.time() - t0:.1f} s")
+            for kk in ks:
+                for tag, cfg, d, _ in CONFIGS:
+                    b = binary_path(kk, cfg, d)
+                    t0 = time.time()
+                    p = subprocess.run(pin + [str(b)], cwd=REPO, env=ENV, capture_output=True, text=True)
+                    (ok if p.returncode == 0 else fail)(f"{tag} {b.name}: exit {p.returncode}, {time.time() - t0:.1f} s")
             print(); ok("ready. Start the demo with: scripts/demo.py" +
-                       (f" --kernel {args.kernel}" if args.kernel != "is" else ""))
+                       (f" --kernel {args.kernel}" if args.kernel != "is" else "") +
+                       (" --no-mb" if args.no_mb and args.kernel == "is" else ""))
             return 0
-        banner(k)
-        state = {}
+        banner(ks)
+        states = {kk["bench"]: {} for kk in ks}
         for n, title, fn in STAGES:
             if n not in want:
                 continue
@@ -652,10 +711,12 @@ def main():
                 note(f"skipped {title}")
                 continue
             try:
-                if n == 3:
-                    stage_time(k, state, max(1, args.runs))
+                if n == 1:
+                    stage_remarks(ks, states)
+                elif n == 3:
+                    stage_time(ks, states, max(1, args.runs))
                 else:
-                    fn(k, state)
+                    fn(k, states[k["bench"]])
             except KeyboardInterrupt:
                 print(); warn(f"{title} interrupted")
             except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
