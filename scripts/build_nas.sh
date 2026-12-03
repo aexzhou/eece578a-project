@@ -4,6 +4,8 @@
 #   scripts/build_nas.sh <is|cg> <B|C> <no|man|man-nostride|port> [d]
 #
 #   no            B0: clang $CFLAGS_BASE, no prefetches (is.c / cg.c)
+#   ldp           B1: is.c / cg.c at -O3, then LLVM's LoopDataPrefetch via opt
+#                     P = prefetch distance in *instructions* (default $LDP_DIST)
 #   man           A&J manual prefetches, stride + indirect, distance d (default 64)
 #   man-nostride  A&J manual prefetches, indirect only, distance d (for C3)
 #   port          is.c / cg.c through pass/IndirectPrefetch ($PLUGIN), c = d (default 64)
@@ -59,15 +61,43 @@ case "$cfg" in
                 # shellcheck disable=SC2206
                 extra+=(-fpass-plugin="$PLUGIN" -Xclang -load -Xclang "$PLUGIN"
                         -mllvm -ipf-distance="$d" -mllvm -ipf-stride=$stride $PASS_ARGS) ;;
+  ldp)          file="$src/$bench.c";  defs=() ;;
   *) echo "unknown config $cfg" >&2; exit 1 ;;
 esac
 
-out="$BUILD/$name"; obj="$BUILD/obj/$name.o"; mkdir -p "$BUILD/obj"
-# shellcheck disable=SC2086
-cc1=("$CC" $CFLAGS_BASE "${extra[@]}" "${defs[@]}" -c "$file" -o "$obj")
+out="$BUILD/$name";
+obj="$BUILD/obj/$name.o";
+mkdir -p "$BUILD/obj"
+
+
+if [ "$cfg" = ldp ]; then
+  P=${LDP_DIST:-420}; ll="$BUILD/obj/$name.ll"; bc="$BUILD/obj/$name.ldp.bc"
+  # shellcheck disable=SC2086
+  cc1=("$CC" $CFLAGS_BASE "${extra[@]}" -S -emit-llvm "$file" -o "$ll")
+  opt1=("$OPT" -passes=loop-data-prefetch -prefetch-distance="$P" -cache-line-size=64 "$ll" -o "$bc")
+  # shellcheck disable=SC2086
+  cc1b=("$CC" $CFLAGS_BASE -Xclang -disable-llvm-passes -c "$bc" -o "$obj")
+  "${cc1[@]}"; "${opt1[@]}"; "${cc1b[@]}"
+  cc1=("${cc1[@]}" "&&" "${opt1[@]}" "&&" "${cc1b[@]}")   # so the .cmd file records all three
+else
+  # shellcheck disable=SC2086
+  cc1=("$CC" $CFLAGS_BASE "${extra[@]}" "${defs[@]}" -c "$file" -o "$obj")
+  "${cc1[@]}"
+fi
 # shellcheck disable=SC2086
 cc2=("$CC" $CFLAGS_BASE "$obj" "${libs[@]}" -lm -o "$out")
-"${cc1[@]}"; "${cc2[@]}"
+"${cc2[@]}"
+
+# # shellcheck disable=SC2086
+# cc1=("$CC" $CFLAGS_BASE "${extra[@]}" "${defs[@]}" -c "$file" -o "$obj")
+# # shellcheck disable=SC2086
+# cc2=("$CC" $CFLAGS_BASE "$obj" "${libs[@]}" -lm -o "$out")
+
+
+# "${cc1[@]}"; "${cc2[@]}"
+
+
+
 
 npf=$(objdump -d "$out" | grep -cE 'prefetch|prfm' || true)
 { echo "# $(date -u +%Y-%m-%dT%H:%M:%SZ)  $("$CC" --version | head -1)"; echo "${cc1[*]}"; echo "${cc2[*]}"
@@ -77,3 +107,4 @@ echo "built $out  (prefetch insns: $npf)"
 # Sanity: the baseline must have none, the manual variants must have some.
 if [ "$cfg" = no ] && [ "$npf" -ne 0 ]; then echo "WARNING: B0 contains prefetches" >&2; fi
 if [[ "$cfg" == man* || "$cfg" == port* ]] && [ "$npf" -eq 0 ]; then echo "ERROR: $cfg build has no prefetches" >&2; exit 1; fi
+if [[ "$cfg" == man* || "$cfg" == port* || "$cfg" == ldp ]] && [ "$npf" -eq 0 ]; then echo "ERROR: $cfg build has no prefetches" >&2; exit 1; fi

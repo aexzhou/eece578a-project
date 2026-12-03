@@ -123,6 +123,12 @@ def main():
         for row in csv.DictReader(open(csv_path)):
             done.add((row["batch"], row["machine"], row["binary"], int(row["run"])))
 
+    vpath = os.path.join(os.path.dirname(bins[0][0]), "verified.txt")
+    verified = dict(reversed(l.split()) for l in open(vpath)) if os.path.exists(vpath) else {}
+    bad = [os.path.basename(p) for p, _, h in bins if verified.get(os.path.basename(p)) != h]
+    if bad:
+        sys.exit(f"[harness] not verified (run scripts/check_correct.sh): {' '.join(bad)}")
+    
     seed = a.seed if a.seed is not None else int(time.time())
     jobs = [(p, meta, h, r) for (p, meta, h) in bins for r in range(a.runs)
             if (a.batch, machine, os.path.basename(p), r) not in done]
