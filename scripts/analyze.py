@@ -67,14 +67,20 @@ def pass_ds(meta, k):
     return sorted(int(m[3]) for b, m in meta.items() if (m[0], m[1]) == k and m[2] == "port" and m[3])
 
 
+# The hot loop of each kernel: the model's d reported for a kernel is the one
+# chosen for this loop (other prefetched loops are cold, e.g. CG's makea).
+HOT = {"is": "is.c:392", "cg": "cg.c:423", "randacc": "randacc.c:125", "mb": "mb.c:63"}
+
+
 def model_d(binary, build_dir):
-    """The d the model chose, from the build's .cmd file (# distance: d=..)."""
+    """The d the model chose for the kernel's hot loop, from <binary>.remarks."""
     try:
-        txt = open(f"{build_dir}/{binary}.cmd").read()
-    except OSError:
+        txt = open(f"{build_dir}/{binary}.remarks").read()
+    except (OSError, TypeError):
         return None
-    ds = [int(x) for x in re.findall(r"distance: d=(\d+)", txt)]
-    return ds
+    hot = HOT.get(binary.split("-")[0], "")
+    ds = [int(m) for m in re.findall(re.escape(hot) + r":\d+: remark: distance: d=(\d+)", txt)]
+    return ds or None
 
 
 def speedup(runs, base, b, rng):
@@ -131,6 +137,7 @@ def main():
     for label, desc in [("p64", "pass d=64 (B2)"), ("man", "manual d=64"), ("ldp", "LoopDataPrefetch (B1)"),
                         ("ns64", "pass indirect-only d=64"), ("model", "model (B4)")]:
         pairs = [(name(meta, k, "no"), per[k][label][0]) for k in per if per[k][label][0]]
+        kn = [f"{k[0]}-{k[1]}" for k in per if per[k][label][0]]
         if not pairs:
             continue
         samples = [s for bb, b in pairs for s in (times(runs, bb), times(runs, b))]
@@ -140,7 +147,7 @@ def main():
                                     for i in range(len(ss) // 2)))
         g = gm(samples)
         lo, hi = boot_ci(gm, samples, rng, n=2000)
-        P(f"| {desc} | {g:.3f} [{lo:.3f}, {hi:.3f}] | {', '.join(b.rsplit('-', 2)[0] for _, b in pairs)} |")
+        P(f"| {desc} | {g:.3f} [{lo:.3f}, {hi:.3f}] | {', '.join(kn)} |")
 
     # ---- C2: plateau ----------------------------------------------------------
     P("\n## Distance curve and plateau (C2)\n")

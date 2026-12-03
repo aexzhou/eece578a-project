@@ -109,7 +109,7 @@ def fig_b(curves, marks, path):
     ks = list(curves)
     cols = min(3, len(ks))
     rows = math.ceil(len(ks) / cols)
-    pw, ph, gx, gy, top = 220, 170, 20, 46, 40
+    pw, ph, gx, gy, top = 220, 186, 20, 30, 40
     W, H = cols * (pw + gx) + 30, top + rows * (ph + gy)
     s = Svg(W, H)
     s.text(30, 20, "Speedup over -O3 vs pass distance d (median, 95% CI band)", 13, weight="bold")
@@ -117,15 +117,15 @@ def fig_b(curves, marks, path):
         c = curves[k]
         ds = sorted(c)
         x0 = 30 + (n % cols) * (pw + gx) + 30
-        y0 = top + (n // cols) * (ph + gy) + 18
-        w, h = pw - 30, ph - 40
+        y0 = top + (n // cols) * (ph + gy) + 34   # room for the title and marker key
+        w, h = pw - 30, ph - 56
         lo = min(min(v[1] for v in c.values()), 1.0)
         hi = max(max(v[2] for v in c.values()), 1.0)
         pad = (hi - lo) * 0.1 or 0.05
         lo, hi = lo - pad, hi + pad
         X = lambda d: x0 + (math.log2(d) - math.log2(ds[0])) / max(1, math.log2(ds[-1]) - math.log2(ds[0])) * w
         Y = lambda v: y0 + h - (v - lo) / (hi - lo) * h
-        s.text(x0, y0 - 6, f"{k[0].upper()}-{k[1]}", 11, weight="bold")
+        s.text(x0, y0 - 22, f"{k[0].upper()}-{k[1]}", 11, weight="bold")
         for t in nice_ticks(lo, hi, 4):
             if lo <= t <= hi:
                 s.line(x0, Y(t), x0 + w, Y(t))
@@ -133,7 +133,8 @@ def fig_b(curves, marks, path):
         for d in ds:
             s.text(X(d), y0 + h + 13, str(d), 9, "middle", TEXT2)
         s.text(x0 + w / 2, y0 + h + 26, "d (iterations, log scale)", 9, "middle", TEXT2)
-        s.line(x0, Y(1.0), x0 + w, Y(1.0), TEXT2, 1, "4 3")
+        s.line(x0, Y(1.0), x0 + w, Y(1.0), TEXT2, 1)          # -O3 reference: solid
+        s.text(x0 + w + 2, Y(1.0) + 3, "-O3", 8, color=TEXT2)
         band = " ".join(f"{X(d):.1f},{Y(c[d][2]):.1f}" for d in ds) + " " + \
                " ".join(f"{X(d):.1f},{Y(c[d][1]):.1f}" for d in reversed(ds))
         s.add(f"<polygon points='{band}' fill='{SERIES[0]}' fill-opacity='0.18' stroke='none'/>")
@@ -142,14 +143,18 @@ def fig_b(curves, marks, path):
         for d in ds:
             s.add(f"<circle cx='{X(d):.1f}' cy='{Y(c[d][0]):.1f}' r='3' fill='{SERIES[0]}' "
                   f"stroke='{SURF}' stroke-width='1.5'/>")
-        # markers: c=64, the model's d, the oracle d (labels stacked so they never collide)
-        lab_y = y0 + 9
-        for label, d, col in marks.get(k, []):
+        # markers: c=64, the model's d, the oracle d. Their key sits in a row above
+        # the plot (never over data); distinct dash patterns keep coinciding
+        # markers distinguishable.
+        kx = x0
+        for label, d, col, dash in marks.get(k, []):
             if d is None or not (ds[0] <= d <= ds[-1]):
                 continue
-            s.line(X(d), y0, X(d), y0 + h, col, 1.2, "2 2")
-            s.text(X(d) + 3, lab_y, f"{label} {d}", 9, color=TEXT)
-            lab_y += 11
+            s.line(X(d), y0, X(d), y0 + h, col, 1.5, dash)
+            s.line(kx, y0 - 9, kx + 14, y0 - 9, col, 1.5, dash)
+            txt = f"{label} {d}"
+            s.text(kx + 17, y0 - 6, txt, 9, color=TEXT)
+            kx += 24 + 5.2 * len(txt)
     s.save(path)
 
 
@@ -223,8 +228,8 @@ def main():
         m = A.name(meta, k, "model", "")
         md = A.model_d(m, a.build) if m else None
         orc = min(ds, key=lambda d: st.median(A.times(runs, A.name(meta, k, "port", d), 1)))
-        marks[k] = [("c=", 64, TEXT2), ("model", max(md) if md else None, SERIES[1]),
-                    ("oracle", orc, SERIES[2])]
+        marks[k] = [("c =", 64, TEXT2, "6 3"), ("model", max(md) if md else None, SERIES[1], "2 2"),
+                    ("oracle", orc, SERIES[2], "1 3")]
     fig_b(curves, marks, os.path.join(a.out, "b-distance.svg"))
 
     # (c) regret per mb work level, same split-half rule as analyze.py
