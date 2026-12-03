@@ -158,10 +158,14 @@ def fig_b(curves, marks, path):
     s.save(path)
 
 
-def fig_c(rows, path):
+def fig_c(rows, b3, path):
     """Regret vs work level, one line per policy, legend + direct end labels.
-    Distinct marker shapes, so the policies survive grayscale print."""
-    pol = [("B2", "B2: d=64"), ("B3", "B3: best fixed d"), ("B4", "B4: model")]
+    Distinct marker shapes, so the policies survive grayscale print. When B3
+    chose d=64 too, B2 and B3 are the same binary: one line, one label."""
+    if b3 == 64:
+        pol = [("B2", "B2 = B3: d=64"), ("B4", "B4: model")]
+    else:
+        pol = [("B2", "B2: d=64"), ("B3", f"B3: d={b3}"), ("B4", "B4: model")]
     levels = [r[0] for r in rows]
     vals = [v for r in rows for p, _ in pol if r[1].get(p) is not None for v in [r[1][p]]]
     if not vals:
@@ -179,7 +183,8 @@ def fig_c(rows, path):
         s.text(X(i), H - bot + 14, lv, 9, "middle", TEXT2)
     s.text((left + W - right) / 2, H - 8, "hash steps per iteration (WORK)", 9, "middle", TEXT2)
     shapes = ["circle", "square", "diamond"]
-    for j, (p, lab) in enumerate(pol):
+    for p, lab in pol:
+        j = {"B2": 0, "B3": 1, "B4": 2}[p]
         pts = [(X(i), Y(r[1][p])) for i, r in enumerate(rows) if r[1].get(p) is not None]
         if not pts:
             continue
@@ -252,7 +257,7 @@ def main():
             to = st.median(A.times(runs, c[orc], 0))
             r = lambda b: (st.median(A.times(runs, b, 0)) / to - 1) * 100 if b else None
             rows.append((k[1][1:], {"B2": r(c.get("d64")), "B3": r(c.get(f"d{b3}")), "B4": r(c.get("model"))}))
-        fig_c(rows, os.path.join(a.out, "c-regret.svg"))
+        fig_c(rows, b3, os.path.join(a.out, "c-regret.svg"))
     print(f"figures -> {a.out}/")
 
 

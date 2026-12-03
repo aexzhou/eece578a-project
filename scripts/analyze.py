@@ -53,7 +53,9 @@ def times(runs, b, half=None):
 
 
 def kernels(meta):
-    return sorted({(m[0], m[1]) for m in meta.values()})
+    """(benchmark, input) pairs; inputs in natural order (mb w0, w4, w16, w64)."""
+    num = lambda i: int(re.sub(r"\D", "", i) or 0)
+    return sorted({(m[0], m[1]) for m in meta.values()}, key=lambda k: (k[0], num(k[1]), k[1]))
 
 
 def name(meta, k, cfg, d=None):
