@@ -1,0 +1,431 @@
+ ▐▛███▛█   Claude Code v2.1.332
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/eece578/project
+
+
+❯ /clear                                                                        
+
+❯ Context: this repo is my EECE 578 project (LLVM pass plugin                   
+  pass/IndirectPrefetch.cpp,                                                    
+  indirect prefetching with a static cost model that picks the prefetch         
+  distance d).                                                                  
+  I demo it live tomorrow with scripts/demo.py. Read scripts/demo.py fully      
+  first,                                                                        
+  plus scripts/build_nas.sh, the PARSERS dict in scripts/run_bench.py, and      
+  bench/microbench/mb.c.                                                        
+                                                                                
+  Task: extend scripts/demo.py so the demo shows the cost model reacting to     
+  loop-body                                                                     
+  cost, using the microbenchmark mb-w16 as a second kernel beside IS-B.         
+                                                                                
+  1. Stage 1 (stage_remarks): after the IS-B compile, also compile mb.c at      
+  WORK=16                                                                       
+     the same way (re-run the compile line that build_nas.sh recorded in        
+     build/$MACHINE/mb-w16-model.cmd, plus -Rpass-missed=indirect-prefetch),    
+  and show                                                                      
+     its remarks and the worked cost-model block for the hot loop mb.c:63       
+     (expected on this machine: Tc=92.0, d_lat=6, d=6, bound: latency).         
+     End the stage with a two-line side-by-side summary, e.g.                   
+       is.c:392   Tc = 16 cycles/iter  ->  d = 32                               
+       mb.c:63    Tc = 92 cycles/iter  ->  d = 6                                
+     Take every number from the remarks just produced, never hard-coded.        
+  2. Stage 3 (stage_time): after the IS-B runs and table, run mb-w16-no,        
+     mb-w16-port-d64 and mb-w16-model the same way (pinned,                     
+  run_bench.PARSERS["mb"]                                                       
+     for time + completion, checksum must equal the -O3 build's), and print the 
+  same                                                                          
+     summary table with sweep medians from results/summary-adl.csv. Sweep       
+  medians:                                                                      
+     no 0.831 s, port-d64 0.179 s (4.6x), model 0.441 s (1.9x). Add one dim     
+  note                                                                          
+     under the mb table: the sweep's d curve for mb-w16 is in                   
+  results/summary-adl.csv                                                       
+     (d=4 0.568 s, d=8 0.362 s, d=64 0.179 s), i.e. d=6 sits on the steep part. 
+  3. Stage 2 (IR diff) stays IS-only. Stages 4 and 5 unchanged.                 
+  4. Preflight and --prepare: also check/build/warm the three mb-w16 binaries   
+  via                                                                           
+     build_nas.sh (mb w16 no, mb w16 port 64, mb w16 model), with the same      
+     missing/stale/.cmd logic the IS binaries use. mb has no manual variant.    
+  5. Add a flag --no-mb that restores the current IS-only behaviour (my         
+  fallback if                                                                   
+     I'm running long). Keep --kernel working: the mb add-on applies only when  
+  the                                                                           
+     primary kernel is is.                                                      
+                                                                                
+  Implementation notes: add mb to the KERNELS dict (bench "mb", input "w16",    
+  src bench/microbench/mb.c — note it is NOT under $AJ, funcs ["kernel"],       
+  hot "mb.c:63") and loop stages 1 and 3 over [primary kernel, mb]. Fix any     
+  code                                                                          
+  that assumes the source lives under $AJ. Keep it stdlib-only and keep the     
+  existing                                                                      
+  style (output helpers, short() paths, Ctrl-C aborts only the current stage).  
+                                                                                
+  Constraints: do not modify anything under pass/, build_nas.sh, run_bench.py   
+  or                                                                            
+  results/. Do not touch the sweep data. Do not commit or push; leave the       
+  change                                                                        
+  uncommitted for me to review.                                                 
+                                                                                
+  Done when: scripts/demo.py --prepare passes, then                             
+  scripts/demo.py --no-pause --stages 1,3 runs clean with both kernels and      
+  every                                                                         
+  mb check verified, and scripts/demo.py --no-pause --no-mb still behaves like  
+  before. Paste the full output of the --stages 1,3 run and a short summary of  
+  the                                                                           
+  diff.                                                                         
+
+● I'll start by reading the files you named.
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● Now the current state: mb binaries, their .cmd/.remarks, and the mb rows in
+  the sweep summary.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The sweep CSV and the .remarks file both match the expected figures. Next I'll
+  check plugin staleness and capture a baseline run to compare against --no-mb
+  later. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Baseline is saved; next I'll add per-kernel state, have stage_remarks and
+  stage_time take a kernel list ([is], plus mb unless --no-mb or a non-is
+  kernel), leave the existing bodies alone, and add a src_path() helper for
+  sources outside $AJ. · summary
+
+● Bash(python3 - <<'EOF'
+      from pathlib import Path…)
+  ⎿  compiled
+  ⎿  Updated scripts/demo.py +91 -35
+       5      scripts/demo.py                  # the demo: pauses before 
+          each stage
+       6      scripts/demo.py --no-pause       # rehearsal / screen recor
+          ding, no prompts
+       7      scripts/demo.py --kernel randacc # RandomAccess instead of 
+          NAS IS class B
+       8 +    scripts/demo.py --no-mb          # IS only, without the mb-
+         +w16 second kernel                                              
+       9 
+      10  Stages (Enter = run, s = skip, q = quit at each pause; Ctrl-C a
+          borts only the
+      11  running stage):
+      12    1  Compile the kernel with the plugin and the cost model; sho
+          w the remarks and
+      12 -     the chosen d for the hot loop.                            
+      13 +     the chosen d for the hot loop. With IS (the default) the m
+         +icrobenchmark                                                  
+      14 +     mb.c at WORK = 16 follows, then a two-line Tc -> d summary
+         + of both.                                                      
+      15    2  Diff the IR just before and just after IndirectPrefetchPas
+          s, so the inserted
+      16       prefetches and the min(i + k, last) clamps are visible.
+      17    3  Time -O3 (B0) against the pass at d = 64 (B2) and the cost
+           model (B4),
+      16 -     pinned to $PIN_CPU, with the same output checks as run_ben
+         -ch.py.                                                         
+      18 +     pinned to $PIN_CPU, with the same output checks as run_ben
+         +ch.py; with IS,                                                
+      19 +     the same for mb-w16. --no-mb drops the mb-w16 parts of sta
+         +ges 1 and 3.                                                   
+      20    4  (optional) Legality: guard_test.c at d = 1, 64, 4096 again
+          st -O3.
+      21    5  (optional) The main results tables from results/tables-adl
+          .md.
+      22 
+     ...
+      38      "randacc": dict(bench="randacc", input="100M", src="randacc
+          /randacc.c",
+      39                      funcs=["ra_main", "RandomAccessUpdate"], ho
+          t="randacc.c:125",
+      40                      label="RandomAccess 100M: Table[ran[j] & (T
+          ableSize-1)] ^= ran[j]"),
+      41 +    # Second kernel beside IS in stages 1 and 3. Its source is 
+         +in this repo, not $AJ.                                         
+      42 +    "mb": dict(bench="mb", input="w16", src="bench/microbench/m
+         +b.c", src_root="repo",                                         
+      43 +               funcs=["kernel"], hot="mb.c:63",                
+      44 +               label="microbenchmark mb.c, WORK = 16: A[B[j]] +
+         + 16 hash steps per iteration"),                                
+      45  }
+      46  # (tag, build_nas.sh config, d, description)
+      47  CONFIGS = [("B0", "no", None, "clang -O3 baseline"),
+     ...
+      120  def binary_path(k, cfg, d):
+      121      return Path(ENV["BUILD"]) / binary_name(k, cfg, d)
+      122 
+      123 +def src_path(k):                                              
+      124 +    return (REPO if k.get("src_root") == "repo" else Path(ENV.
+          +get("AJ", ""))) / k["src"]                                    
+      125 +                                                              
+      126  def read_cc1(cmd_file):
+      127      """The compile line build_nas.sh recorded (first non-comme
+           nt line of .cmd)."""
+      128      for line in Path(cmd_file).read_text().splitlines():
+     ...
+      172      return m.group(1) if m else None
+     … +191 lines (ctrl+o to expand)
+
+● The edits compile. Now --prepare:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● --prepare passes, but the build branch never ran for mb because the binaries
+  already existed. I'll try pointing BUILD at a scratch directory so I can
+  exercise that path without touching the timed binaries. · summary
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● env.sh derives BUILD from MACHINE, so I'll instead dry-run the missing-binary
+  branch in-process with BUILD pointed at an empty scratch dir and the
+  subprocess call stubbed. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The missing-binary branch issues exactly mb w16 no, mb w16 port 64, and mb w16
+  model. Now the real run, stages 1 and 3:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Every mb figure matches what you expected, and the checksums passed for B2 and
+  B4. I'm fixing a double space in the Tc padding, then running the full
+  --no-mb demo and diffing it against the baseline. · summary
+
+● Update(scripts/demo.py)
+  ⎿  Added 9 lines, removed 4 lines
+      275      if len(ks) < 2:
+      276          return
+      277      print(); rule("same pass, same machine constants: d follow
+           s the loop-body cost")
+      278 -    w = max(len(k["hot"]) for k in ks)                        
+      278 +    rows = []                                                 
+      279      for k in ks:
+      280          msg = states[k["bench"]].get("hot_msg")
+      281          tc = re.search(r"Tc=([\d.]+)", msg or "")
+      282          d = kv(msg, "d", r"\d+") if msg else None
+      283 -        if not (tc and d):                                    
+      284 -            warn(f"{k['hot']}: no distance remark for the hot 
+          -loop"); continue                                              
+      285 -        print(f"  {k['hot']:<{w}}   Tc = {float(tc.group(1)):>
+          -3g} cycles/iter  →  d = {bold(d)}")                           
+      283 +        if tc and d:                                          
+      284 +            rows.append((k["hot"], f"{float(tc.group(1)):g}", 
+          +d))                                                           
+      285 +        else:                                                 
+      286 +            warn(f"{k['hot']}: no distance remark for the hot 
+          +loop")                                                        
+      287 +    w = max((len(r[0]) for r in rows), default=0)             
+      288 +    wt = max((len(r[1]) for r in rows), default=0)            
+      289 +    for hot, tc, d in rows:                                   
+      290 +        print(f"  {hot:<{w}}   Tc = {tc:>{wt}} cycles/iter  → 
+          + d = {bold(d)}")                                              
+      291 
+      292  def remarks_one(k, state):
+      293      model = binary_path(k, "model", None)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● --no-mb matches the pre-change output line for line, apart from timings. Last
+  checks: --kernel randacc still runs alone, --kernel mb works on its own, and
+  only scripts/demo.py changed.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The output above was captured before the spacing fix, so I'll re-run --stages 
+  1,3 and paste output from the final code.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I've extended scripts/demo.py and left it uncommitted. All three runs you
+  specified pass, every mb check verified, and nothing outside scripts/demo.py
+  changed.
+
+  - --prepare: passes. It checked and warmed all six binaries (3 IS + 3 mb).
+    They all already existed, so nothing was built.
+  - --no-pause --no-mb: same output as the script before my change, line for
+    line, except the timings. I saved a run before editing and diffed against
+    it.
+  - Other kernels: --kernel randacc still runs on its own, with no mb add-on.
+
+  Full output of scripts/demo.py --no-pause --stages 1,3 (exit 0)
+
+  ━━ Pre-flight checks ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ━━━━━━━━━━━━━━━━━━━━━━
+    [ ok ] MACHINE=adl  config=config/machine1.env
+    [ ok ] clang: clang version 23.1.4 (https://github.com/llvm/llvm-project.git
+  7a941dfb2877a0b8cf30323fefa85ad019e0b0f5)
+    [ ok ] plugin: pass/build/IndirectPrefetch.so
+    [ ok ] kernel source: $AJ/nas-is/is.c
+    [ ok ] kernel source: bench/microbench/mb.c
+    [ ok ] B0 build/adl/is-B-no
+    [ ok ] B2 build/adl/is-B-port-d64
+    [ ok ] B4 build/adl/is-B-model
+    [ ok ] B0 build/adl/mb-w16-no
+    [ ok ] B2 build/adl/mb-w16-port-d64
+    [ ok ] B4 build/adl/mb-w16-model
+    [ ok ] taskset: runs pinned to CPU 2
+    [ ok ] governor=performance, turbo off
+    [ ok ] results table: results/tables-adl.md
+
+  ━━ Static prefetch distance for indirect accesses — live demo 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    host     uriscv  (adl)  12th Gen Intel(R) Core(TM) i7-12700KF
+    compiler clang version 23.1.4 (https://github.com/llvm/llvm-project.git 
+  7a941dfb2877a0b8cf30323fefa85ad019e0b0f5)
+    flags    -O3 -march=alderlake   pinned to CPU 2
+    kernel   NAS IS class B: rank(), key_buff1[key_buff2[i]]++
+      +      microbenchmark mb.c, WORK = 16: A[B[j]] + 16 hash steps per 
+  iteration
+
+  ━━ Stage 1 — compile with the plugin and the cost model 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    the compile line build_nas.sh used for is-B-model (from 
+  build/adl/is-B-model.cmd):
+    $ $LLVM_BIN/clang -O3 -march=alderlake -include bench/nas-compat.h 
+  -Dstart=is_clock_start -Dend=is_clock_end 
+  -fpass-plugin=pass/build/IndirectPrefetch.so -Xclang -load -Xclang 
+  pass/build/IndirectPrefetch.so -mllvm -ipf-model -mllvm -ipf-lat=312 -mllvm 
+  -ipf-alpha=0.5 -mllvm -ipf-beta=0.8 -mllvm -ipf-l2-bytes=1310720 -mllvm 
+  -ipf-line-bytes=64 -mllvm -ipf-stride=true -Rpass=indirect-prefetch -c 
+  $AJ/nas-is/is.c -o build/adl/demo/is-B-model.o -Rpass-missed=indirect-prefetch
+    compiled in 0.05 s
+
+      is.c:310         key_array[--key_buff_ptr_global[key_buff2[i]]] = 
+  key_buff2[i];
+        distance  d = 30  (bound: latency)   Tc = 17.0 cycles/iter
+        inserted  c=30, indirect at +15, stride at +30, cloned 2 instruction(s)
+    ▶ is.c:392         key_buff1[key_buff2[i]]++;   ← hot loop
+        distance  d = 32  (bound: latency)   Tc = 16.0 cycles/iter
+        inserted  c=32, indirect at +16, stride at +32, cloned 2 instruction(s)
+
+  ━━ cost model on is.c:392 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    Tc    = 8.0 (loop body, TTI reciprocal throughput, 11 insts) + 8.0 (code the
+  pass inserts) = 16.0 cycles/iter
+    d_lat = t·⌈β·L/Tc⌉ = 2·⌈0.800·312.0/16.0⌉ = 32      (L = measured DRAM 
+  latency in cycles)
+    d_L2  = ⌊α·C_L2/(t·B)⌋ = ⌊0.50·1310720/(2·64)⌋ = 5120
+    d     = min(d_lat, d_L2, N/5 = 6710886) = 32
+    → stride prefetch of the index array at i + 32; look-ahead load + indirect 
+  prefetch at i + ⌈32/2⌉ = i + 16
+    no missed remarks in this file (-Rpass-missed=indirect-prefetch was on)
+
+  ━━ Stage 1, second kernel — microbenchmark mb.c, WORK = 16: A[B[j]] + 16 hash 
+  steps per iteration ━━
+    the compile line build_nas.sh used for mb-w16-model (from 
+  build/adl/mb-w16-model.cmd):
+    $ $LLVM_BIN/clang -O3 -march=alderlake -DWORK=16 
+  -fpass-plugin=pass/build/IndirectPrefetch.so -Xclang -load -Xclang 
+  pass/build/IndirectPrefetch.so -mllvm -ipf-model -mllvm -ipf-lat=312 -mllvm 
+  -ipf-alpha=0.5 -mllvm -ipf-beta=0.8 -mllvm -ipf-l2-bytes=1310720 -mllvm 
+  -ipf-line-bytes=64 -mllvm -ipf-stride=true -Rpass=indirect-prefetch -c 
+  bench/microbench/mb.c -o build/adl/demo/mb-w16-model.o 
+  -Rpass-missed=indirect-prefetch
+    compiled in 0.03 s
+
+    ▶ mb.c:63          uint64_t v = A[B[j]];   ← hot loop
+        distance  d = 6  (bound: latency)   Tc = 92.0 cycles/iter
+        inserted  c=6, indirect at +3, stride at +6, cloned 2 instruction(s)
+
+  ━━ cost model on mb.c:63 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    Tc    = 85.0 (loop body, TTI reciprocal throughput, 75 insts) + 7.0 (code 
+  the pass inserts) = 92.0 cycles/iter
+    d_lat = t·⌈β·L/Tc⌉ = 2·⌈0.800·312.0/92.0⌉ = 6      (L = measured DRAM 
+  latency in cycles)
+    d_L2  = ⌊α·C_L2/(t·B)⌋ = ⌊0.50·1310720/(2·64)⌋ = 5120
+    d     = min(d_lat, d_L2, N/5 = 3355443) = 6
+    → stride prefetch of the index array at i + 6; look-ahead load + indirect 
+  prefetch at i + ⌈6/2⌉ = i + 3
+    no missed remarks in this file (-Rpass-missed=indirect-prefetch was on)
+
+  ━━ same pass, same machine constants: d follows the loop-body cost 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    is.c:392   Tc = 16 cycles/iter  →  d = 32
+    mb.c:63    Tc = 92 cycles/iter  →  d = 6
+
+  ━━ Stage 3 — run B0 / B2 / B4 live on IS-B 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    output checks: run_bench.py; IS self-verifies (partial verification + key 
+  sort)
+    each binary: taskset -c 2 <binary>
+
+    B0  clang -O3 baseline                                         is-B-no
+          run 1: kernel 1.527 s   (process 4.4 s)
+    B2  IndirectPrefetch, fixed d = 64                             is-B-port-d64
+          run 1: kernel 1.231 s   (process 4.1 s)
+    B4  IndirectPrefetch + cost model (d = 32 on is.c:392)         is-B-model
+          run 1: kernel 1.238 s   (process 4.1 s)
+
+          kernel time   speedup   verified  prefetch insns   sweep median 
+  (speedup)
+    B0        1.527 s    1.000×   yes                    0   1.554 s (1.000×)
+    B2        1.231 s    1.241×   yes                   12   1.243 s (1.250×)
+    B4        1.238 s    1.234×   yes                   12   1.250 s (1.243×)
+    sweep medians: results/summary-adl.csv (20 interleaved runs per binary, 
+  machine prepped)
+
+  ━━ Stage 3 — run B0 / B2 / B4 live on MB-w16 
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    output checks: run_bench.py; checksum must equal the -O3 build's
+    each binary: taskset -c 2 <binary>
+
+    B0  clang -O3 baseline                                         mb-w16-no
+          run 1: kernel 0.837 s   (process 1.0 s)
+    B2  IndirectPrefetch, fixed d = 64                             
+  mb-w16-port-d64
+          run 1: kernel 0.179 s   (process 0.3 s)
+    B4  IndirectPrefetch + cost model (d = 6 on mb.c:63)           mb-w16-model
+          run 1: kernel 0.443 s   (process 0.6 s)
+
+          kernel time   speedup   verified  prefetch insns   sweep median 
+  (speedup)
+    B0        0.837 s    1.000×   yes                    0   0.831 s (1.000×)
+    B2        0.179 s    4.671×   yes                    2   0.179 s (4.636×)
+    B4        0.443 s    1.890×   yes                    2   0.441 s (1.885×)
+    sweep medians: results/summary-adl.csv (20 interleaved runs per binary, 
+  machine prepped)
+    sweep d curve for mb-w16 (results/summary-adl.csv): d=4 0.568 s, d=8 0.362 
+  s, d=64 0.179 s, i.e. d=6 sits on the steep part
+
+  ━━ end of demo ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ━━━━━━━━━━━━━━━━━━━━━━
+
+  What changed in scripts/demo.py (+96 / −35)
+
+  - KERNELS["mb"]: added with the fields you specified, plus src_root="repo". A
+    new src_path(k) helper looks for the source under the repo instead of $AJ.
+    The preflight source check uses it, and the "git submodule update" hint now
+    appears only for $AJ sources.
+  - Which kernels run: ks = [primary] + [mb], but only when --kernel is is used
+    without --no-mb. State is now kept per kernel, so the IS and mb values for d
+    and the hot-loop remark can't overwrite each other.
+  - Preflight and --prepare: loop over both kernels with the same
+    missing/stale/.cmd logic, and warm all six binaries.
+  - Stage 1: the per-kernel body is unchanged (now called remarks_one). mb gets
+    its own sub-header, then the Tc → d summary. All numbers come from the
+    remarks just produced; if a hot-loop remark is missing, it warns instead.
+  - Stage 3: the per-kernel body is unchanged (now called time_one), and runs
+    once per kernel. The d-curve note reads its points from summary-adl.csv: the
+    sweep d values on either side of the model's d, plus d=64. The "steep part"
+    wording is fixed text.
+  - Stages 2, 4 and 5: still run on the primary kernel only. The docstring and
+    --help now describe --no-mb.
+
+  Worth knowing
+
+  - Rebuild path not run for real. I tested it with the builds stubbed out and
+    an empty build directory: it calls build_nas.sh with mb w16 no, mb w16 port 
+    64 and mb w16 model. I didn't actually rebuild, because that would overwrite
+    the build/adl/mb-w16-* binaries the sweep measured.
+  - The checksum check has an existing gap, which I didn't change. If the B0 run
+    fails, there's no reference checksum to compare against. B2 and B4 would
+    then still show verified yes without having been compared. This affects
+    randacc and now mb. Tell me if you want it to show NO in that case.
+  - --kernel mb now works. It's a side effect of adding mb to KERNELS, and it
+    runs mb alone through all stages. I checked stage 2: it shows the @kernel
+    diff.
+
+✻ Baked for 4m 3s · done Thursday 2:29 PM
+
+※ recap: You wanted scripts/demo.py to show mb-w16 beside IS-B in stages 1 and 3, with a --no-mb fallback; that's done and all three test runs pass. Next, review the uncommitted diff to scripts/demo.py and commit it if it looks right.
